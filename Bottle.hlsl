@@ -754,15 +754,34 @@ int diagnosticFinalState(int state,float3 transmission,bool foreground){
     return state;
 }
 #endif
+#ifdef DBL_VR
+// Skyrim VR: the eye's half of the double-wide target, in target pixels. The
+// downsampled chain is built from the whole target, so its coarse levels mix
+// both eyes along the seam; lookups stay on texels wholly inside this eye.
+static float4 SceneEyeArea=0;
+#endif
 float3 sampleRefractionScene(float2 pixel,float2 size,float depth){
     if(UseDownsampledScene>.5){
         uint w,h,levels;DownsampledScene.GetDimensions(0,w,h,levels);
         uint mip=min((uint)max(0,round(UseDownsampledScene)-1),max(1,levels)-1);
         DownsampledScene.GetDimensions(mip,w,h,levels);
         if(w>0&&h>0){
+#ifdef DBL_VR
+            float2 texels=float2(w,h);int2 first=int2(0,0),last=int2(w-1,h-1);
+            float2 at=pixel/size*texels;
+            if(SceneEyeArea.z>0){
+                first=max(first,int2(ceil(SceneEyeArea.xy/size*texels)));
+                last=min(last,int2(floor((SceneEyeArea.xy+SceneEyeArea.zw)/size*texels))-1);
+                at=clamp(at,float2(first)+.5,float2(last)+.5);
+            }
+            float2 uv=at/texels;int2 corner=int2(floor(at-.5));bool safe=all(last>=first);
+            [unroll]for(int y=0;y<2;y++)[unroll]for(int x=0;x<2;x++)
+                safe=safe&&(DownsampledScene.Load(int3(clamp(corner+int2(x,y),first,last),mip)).a>=orderedSceneDepth(depth)-1e-6);
+#else
             float2 uv=pixel/size;int2 corner=int2(floor(uv*float2(w,h)-.5));bool safe=true;
             [unroll]for(int y=0;y<2;y++)[unroll]for(int x=0;x<2;x++)
                 safe=safe&&(DownsampledScene.Load(int3(clamp(corner+int2(x,y),int2(0,0),int2(w-1,h-1)),mip)).a>=orderedSceneDepth(depth)-1e-6);
+#endif
             if(safe)return DownsampledScene.SampleLevel(SceneSampler,uv,mip).rgb;
         }
     }
@@ -1287,6 +1306,9 @@ float4 PSMain(Pixel p) : SV_TARGET {
 #endif
 #ifdef DBL_REFRACTION_COORDINATES
         return float4(target/Refraction.yz,lengthWet>.1?1:0,1);
+#endif
+#ifdef DBL_VR
+        SceneEyeArea=DBL_EYE_VIEWPORT(p);
 #endif
         float3 transmitted=lerp(sampleRefractionScene(target,Refraction.yz,p.position.z),liquidEnvironment,environmentWeight);
         transmitted*=lerp(float3(1,1,1),float3(1,.28,.38),1-exp(-lengthWet*.10));
