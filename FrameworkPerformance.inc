@@ -101,6 +101,14 @@ bool SaveShortcut(){
     return write(L"VirtualKey",shortcut.key)&&write(L"Ctrl",shortcut.ctrl)&&
         write(L"Shift",shortcut.shift)&&write(L"Alt",shortcut.alt);
 }
+// Skyrim VR shows the menu in the headset while the desktop window is often in
+// the background (for example when streaming). Focus then gates only the
+// keyboard input, not the drawing.
+#ifdef DBL_SKYRIM_VR
+constexpr bool drawUnfocused=true;
+#else
+constexpr bool drawUnfocused=false;
+#endif
 bool Focused(){
     DWORD process=0;
     HWND window=GetForegroundWindow();
@@ -114,7 +122,7 @@ void RenderHud(){
        Pressed(VK_SHIFT)==shortcut.shift&&Pressed(VK_MENU)==shortcut.alt)
         compactRequested=!compactRequested;
     keyDown=down;
-    if(!compactRequested||!focused)return;
+    if(!compactRequested||(!focused&&!drawUnfocused))return;
     auto draw=framework.foreground();
     if(!draw)return;
     auto sample=ReadFrameSummary();
@@ -125,7 +133,12 @@ void RenderHud(){
 }
 void RenderPage(){
     pageDrawn=true;
-    if(!Focused()){listening=false;return;}
+    const bool focused=Focused();
+    if(!focused){listening=false;if constexpr(!drawUnfocused)return;}
+    if constexpr(drawUnfocused){
+        static bool reported[2]{};
+        if(!reported[focused]){reported[focused]=true;spdlog::info("[DBL-VR-panel] Performance page drawn; game window {}",focused?"in focus":"in the background");}
+    }
     auto sampleLabel=std::format("Maximum liquid trace samples: {}",traceSampleCap);
     framework.text(sampleLabel.c_str(),nullptr);
     if(framework.button("Decrease samples by 12",{0,0}))traceSampleCap=std::max(12,traceSampleCap-12);
@@ -133,7 +146,8 @@ void RenderPage(){
     if(framework.button("Restore 48 samples",{0,0}))traceSampleCap=48;
     framework.checkbox("Show compact overlay",&compactRequested);
     static bool saveFailed=false;
-    if(!listening){
+    if(!focused){}  // Key capture needs the game window in focus.
+    else if(!listening){
         if(framework.button(ShortcutLabel().c_str(),{0,0})){
             for(int key=VK_BACK;key<255;++key)heldKeys[key]=Pressed(key);
             listening=true;
