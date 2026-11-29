@@ -828,6 +828,31 @@ const RE::BSLight* SingleProjectionPointLight(const RE::BSRenderPass& pass);
 
 #include "ProjectionLightChecks.inc"
 
+#ifdef DBL_SKYRIM_VR
+// Logs each step the first time an opaque bottle reaches it in VR: fitting
+// checks, the point-light shadow atlas, the caster draw, the confirmed samples.
+void ReportVRNativeShadow(ID3D11DeviceContext* ctx,const RE::BSGeometry& body,const RE::BSGeometry& fitting,UINT count){
+    static int reached=-1;
+    static bool atlasReported=false;
+    const auto stats=nativeOpaqueShadow.GetStats(frame);
+    const int stage=stats.confirmed?4:stats.draws?3:stats.atlas?2:stats.fits?1:0;
+    if(stage>reached){
+        reached=stage;
+        SKSE::log::info("[DBL-VR-shadow] Opaque bottle {} beside {} ({} indices): fitting_checks={} atlas={} drawn={} confirmed={}",
+            body.name.c_str(),fitting.name.c_str(),count,stats.fits,stats.atlas,stats.draws,stats.confirmed);
+    }
+    if(stats.fits&&!stats.atlas&&!atlasReported){
+        atlasReported=true;
+        ComPtr<ID3D11RenderTargetView> color;ComPtr<ID3D11DepthStencilView> depth;
+        ctx->OMGetRenderTargets(1,&color,&depth);
+        D3D11_DEPTH_STENCIL_VIEW_DESC view{};if(depth)depth->GetDesc(&view);
+        UINT viewports=1;D3D11_VIEWPORT viewport{};ctx->RSGetViewports(&viewports,&viewport);
+        SKSE::log::info("[DBL-VR-shadow] Not the point-light shadow atlas: color={} depth_format={} dimension={} viewport={}x{} at {},{}",
+            bool(color),int(view.Format),int(view.ViewDimension),viewport.Width,viewport.Height,viewport.TopLeftX,viewport.TopLeftY);
+    }
+}
+#endif
+
 void DrawNativeOpaqueShadow(ID3D11DeviceContext* ctx,UINT count,UINT start,INT base){
     if(!utilityPass||!distanceTuning.renderer||!nearbyProjections.front().body)return;
     const auto& fitting=*utilityPass->geometry;
@@ -837,8 +862,12 @@ void DrawNativeOpaqueShadow(ID3D11DeviceContext* ctx,UINT count,UINT start,INT b
         if(!body||body->parent!=fitting.parent)continue;
         const auto* light=SingleProjectionPointLight(*utilityPass);
         bottleProjection.ObserveAtlas(ctx,body,light,frame);
-        if(!start&&!base&&body!=&fitting&&UsesNativeOpaqueShadow(body))
+        if(!start&&!base&&body!=&fitting&&UsesNativeOpaqueShadow(body)){
             nativeOpaqueShadow.Draw(ctx,*body,fitting,light,count,frame);
+#ifdef DBL_SKYRIM_VR
+            ReportVRNativeShadow(ctx,*body,fitting,count);
+#endif
+        }
     }
 }
 
@@ -1386,12 +1415,17 @@ bool render(ID3D11DeviceContext* ctx,UINT count,UINT start,INT base,NativeGlassO
             if(native.sunShadow){gpu.eye.w=float(unsigned(gpu.eye.w)|16u);ReportShadowMask("Sun shadow mask applied (exterior)");}
         }
     }
-    if(!vrStereo&&worldDistance&&gpu.bounds.w>=2&&gpu.bounds.z>0){
+    if(worldDistance&&gpu.bounds.w>=2&&gpu.bounds.z>0){
         inst.projectionSeen=frame;
         inst.projectionDistance=lodDistance;
-        const auto* point=inst.projectionLightFrame==frame?inst.projectionLight:nullptr;
-        PrepareBottleProjection(ctx,g,*profile,gpu,reflectionLighting,reflectionShadowed,point,
-            gpu.refraction.x&&sceneSnapshot.captures!=capturesBefore?&sceneSnapshot:nullptr);
+        // Skyrim VR: nearby opaque bottles cast their native shadow
+        // (DrawNativeOpaqueShadow). The projected shadow and caustic pass
+        // assumes one view and stays off.
+        if constexpr(!vrStereo){
+            const auto* point=inst.projectionLightFrame==frame?inst.projectionLight:nullptr;
+            PrepareBottleProjection(ctx,g,*profile,gpu,reflectionLighting,reflectionShadowed,point,
+                gpu.refraction.x&&sceneSnapshot.captures!=capturesBefore?&sceneSnapshot:nullptr);
+        }
     }
     detailTimer.Switch(dblui::BottleStage::Upload);
     if(lateDraw&&forwardDraws.enabled&&forwardDraws.optimized){
@@ -1621,8 +1655,10 @@ __forceinline void DrawBottle(ID3D11DeviceContext* ctx,UINT count,UINT start,INT
 }
 __declspec(noinline) void STDMETHODCALLTYPE draw(ID3D11DeviceContext* ctx,UINT count,UINT start,INT base) {
     if(vrDiagnostics.enabled){
-        // Skyrim VR: bottles arrive through DrawBottleInstanced; plain draws pass through.
+        // Skyrim VR: bottles arrive through DrawBottleInstanced; plain draws pass
+        // through. Point-light shadow maps are drawn once, not per eye.
         vrDiagnostics.Observe(ctx,VRDiagnostics::kDrawIndexed,count,1,_ReturnAddress());
+        if(!tmdReflections.IsRecording())DrawNativeOpaqueShadow(ctx,count,start,base);
         PassThroughDraw(ctx,count,start,base);return;
     }
     if(tmdReflections.IsRecording()){
