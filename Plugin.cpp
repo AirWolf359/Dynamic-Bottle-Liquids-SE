@@ -1112,7 +1112,28 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
     const bool mayHaveLight=CausticMayHaveLight(active,WorldProjectionLights(),g->world,data.body,reflectionShadowed||useReceiver);
     try{
         const auto* renderer=mayHaveLight?RE::BSGraphics::Renderer::GetRendererData():nullptr;
-        const bool directLightMask=mayHaveLight&&(reflectionShadowed||bool(NativeSunShadow(ctx)));
+#ifdef DBL_SKYRIM_VR
+        // NativeSunShadow attaches the frame's mask to VR bottle draws whose t14
+        // is empty. A caustic keeps to shadowed lights only under a mask the
+        // engine bound itself, as in SE.
+        ComPtr<ID3D11ShaderResourceView> engineMask;
+        ctx->PSGetShaderResources(14,1,&engineMask);
+        const bool nativeMask=engineMask&&NativeSunShadow(ctx);
+#else
+        const bool nativeMask=bool(NativeSunShadow(ctx));
+#endif
+        const bool directLightMask=mayHaveLight&&(reflectionShadowed||nativeMask);
+#ifdef DBL_SKYRIM_VR
+        static bool reportedLights=false;
+        if(!reportedLights&&active){
+            reportedLights=true;
+            unsigned points=0;
+            for(unsigned i=0;active->sceneLights&&i<active->numLights;++i)
+                if(active->sceneLights[i]&&active->sceneLights[i]->pointLight)++points;
+            SKSE::log::info("[DBL-VR-caustic] First caustic attempt on {}: pass_lights={} point_lights={} may_have_light={} light_mask={} donor={} local_lights={}",
+                g->name.c_str(),active->numLights,points,mayHaveLight,directLightMask,bool(reflection),data.lighting.x>0);
+        }
+#endif
         // Nearby targets are fixed for the frame.
         const bool multiple=bool(nearbyProjections[1].body);
         bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight);
@@ -1461,14 +1482,9 @@ bool render(ID3D11DeviceContext* ctx,UINT count,UINT start,INT base,NativeGlassO
     if(worldDistance&&gpu.bounds.w>=2&&gpu.bounds.z>0){
         inst.projectionSeen=frame;
         inst.projectionDistance=lodDistance;
-        // Skyrim VR: nearby opaque bottles cast their native shadow
-        // (DrawNativeOpaqueShadow). The projected shadow and caustic pass
-        // assumes one view and stays off.
-        if constexpr(!vrStereo){
-            const auto* point=inst.projectionLightFrame==frame?inst.projectionLight:nullptr;
-            PrepareBottleProjection(ctx,g,*profile,gpu,reflectionLighting,reflectionShadowed,point,
-                gpu.refraction.x&&sceneSnapshot.captures!=capturesBefore?&sceneSnapshot:nullptr);
-        }
+        const auto* point=inst.projectionLightFrame==frame?inst.projectionLight:nullptr;
+        PrepareBottleProjection(ctx,g,*profile,gpu,reflectionLighting,reflectionShadowed,point,
+            gpu.refraction.x&&sceneSnapshot.captures!=capturesBefore?&sceneSnapshot:nullptr);
     }
     detailTimer.Switch(dblui::BottleStage::Upload);
     if(lateDraw&&forwardDraws.enabled&&forwardDraws.optimized){
@@ -1903,7 +1919,8 @@ void setup(RE::BSShader* shader,RE::BSRenderPass* pass,uint32_t flags) {
     dblui::CPUCost hooks(dblui::CPUStage::Hooks);
     if(!pass||!pass->geometry)return;
     setupGeometry=pass->geometry;
-    if(!bottleProjection.Casters(frame).empty()&&pass->numLights&&pass->sceneLights&&
+    // Skyrim VR: the receiver shadow mask is not ported to stereo yet.
+    if(!vrStereo&&!bottleProjection.Casters(frame).empty()&&pass->numLights&&pass->sceneLights&&
        !SkipProjectionForNoShadow(*pass,WorldProjectionLights()))projectionReceiverPass=pass;
     if(pass->geometry->name=="Reflection"&&pass->geometry->parent){
         for(const auto& child:pass->geometry->parent->GetChildren()){

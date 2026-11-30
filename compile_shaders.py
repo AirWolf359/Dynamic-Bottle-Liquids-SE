@@ -57,6 +57,8 @@ jobs += [
     ('Bottle', 'BottleImmediateVR', 'PSMain', 'ps_5_0', ['DBL_VR']),
     ('Bottle', 'BottleNativeLiquidVR', 'PSMain', 'ps_5_0', ['DBL_NATIVE_GLASS', 'DBL_VR']),
     ('TmdShellOptics', 'TmdShellOpticsVR', 'main', 'ps_5_0', ['DBL_VR']),
+    ('BottleProjection', 'BottleProjectionVSVR', 'VS', 'vs_5_0', ['DBL_VR']),
+    ('BottleProjection', 'BottleProjectionPSVR', 'PS', 'ps_5_0', ['DBL_VR']),
 ]
 
 
