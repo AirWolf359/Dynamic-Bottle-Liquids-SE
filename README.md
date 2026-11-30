@@ -47,7 +47,9 @@ The VR DLL loads only in Skyrim VR, and the Nexus SE/AE DLL doesn't load in VR. 
 - Liquid, waves, bubbles and refraction render in both eyes using Skyrim VR's instanced stereo.
 - Liquid refraction uses one scene snapshot per frame, shared by all bottles. The shell refraction pass through native and authored glass (TMD Winery) takes its own snapshot per bottle, after the liquid is drawn.
 - Late optical composition and the forward path haven't been ported to stereo yet, so every bottle is drawn directly. Scenes with many bottles may cost more than in SE or AE.
-- Fully opaque bottles cast their shadow into point-light shadow maps, as in SE and AE. The projected shadows of see-through bottles and their caustics assume a single view and are off in VR for now.
+- Fully opaque bottles cast their shadow into point-light shadow maps, as in SE and AE.
+- Caustics are drawn in each eye. Community Shaders' Light Limit Fix moves point lights out of the per-object light list that caustics read, so with it enabled, bottles cast no caustics.
+- The projected shadows of see-through bottles assume a single view and are off in VR for now.
 - The compact performance overlay hasn't been tested in VR.
 
 How the liquid looks depends on the bottle replacer's compatibility patch, as it does in SE and AE. For example, the Skyking Potent Potables patch deliberately draws opaque, textured liquid.

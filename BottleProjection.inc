@@ -78,8 +78,6 @@ struct BottleProjection {
         if constexpr(vrStereo){
             bufferDesc.ByteWidth=sizeof(EyeConstants);
             check(device->CreateBuffer(&bufferDesc,nullptr,&eyeConstants));
-            causticDebug=std::filesystem::exists(directory/"VRCausticDebug.enable");
-            if(causticDebug)SKSE::log::info("[DBL-VR-caustic] Debug tint enabled (VRCausticDebug.enable)");
         }
         D3D11_BLEND_DESC blendDesc{};
         auto& color=blendDesc.RenderTarget[0];
@@ -319,72 +317,11 @@ struct BottleProjection {
         donorLights=useReceiver?receiverLights:(reflection?*reflection:NativeConstantSlice{});
         localDonor=useReceiver?receiverWorld:NativeConstantSlice{};
         values=data;
-#ifdef DBL_SKYRIM_VR
-        if(causticDebug)ReportVRCausticInputs(ctx,device.Get(),body);
-#endif
         Submit(ctx,target.Get(),false,body,frame);
         submitted[submittedCount++]=body;
     }
 
 private:
-#ifdef DBL_SKYRIM_VR
-    // Debug builds only (VRCausticDebug.enable): read the native world and light
-    // constants back once and apply the caustic shader's light tests on the CPU.
-    // Stalls once, on the first caustic.
-    void ReportVRCausticInputs(ID3D11DeviceContext* ctx,ID3D11Device* device,const RE::BSGeometry* body){
-        static bool reported=false;
-        if(reported)return;
-        reported=true;
-        auto readBack=[&](const NativeConstantSlice& slice,UINT registers,std::vector<V4>& out){
-            if(!slice.Contains(registers))return false;
-            D3D11_BUFFER_DESC desc{};
-            desc.ByteWidth=registers*16;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-            ComPtr<ID3D11Buffer> staging;
-            if(FAILED(device->CreateBuffer(&desc,nullptr,&staging)))return false;
-            const D3D11_BOX box{slice.first*16,0,0,(slice.first+registers)*16,1,1};
-            ctx->CopySubresourceRegion(staging.Get(),0,0,0,0,slice.buffer.Get(),0,&box);
-            D3D11_MAPPED_SUBRESOURCE mapped{};
-            if(FAILED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped)))return false;
-            const auto* first=static_cast<const V4*>(mapped.pData);
-            out.assign(first,first+registers);
-            ctx->Unmap(staging.Get(),0);
-            return true;
-        };
-        std::vector<V4> w,l;
-        const bool haveWorld=readBack(world,worldRegisters,w),haveLights=readBack(lights,lightRegisters,l);
-        const auto& b=values.body;
-        SKSE::log::info("[DBL-VR-caustic] Inputs for {}: world={} (first {} count {}) lights={} (first {} count {}) body=[{:.2f} {:.2f} {:.2f} {:.2f}] lighting=[{:.0f} {:.0f} {:.0f} {:.0f}] screen=[{:.0f} {:.0f}]",
-            body->name.c_str(),haveWorld,world.first,world.count,haveLights,lights.first,lights.count,b.x,b.y,b.z,b.w,
-            values.lighting.x,values.lighting.y,values.lighting.z,values.lighting.w,values.screen.x,values.screen.y);
-        if(!haveWorld||!haveLights)return;
-        const V4 counts=l[48],channels=l[14];
-        SKSE::log::info("[DBL-VR-caustic] counts=[{:.1f} {:.1f}] channels=[{:.1f} {:.1f} {:.1f} {:.1f}]",counts.x,counts.y,channels.x,channels.y,channels.z,channels.w);
-        const int count=std::clamp(int(counts.x),0,7);
-        for(int eye=0;eye<2;++eye){
-            const V4* r=&w[3*eye];
-            const float scaleSquared=r[0].x*r[0].x+r[0].y*r[0].y+r[0].z*r[0].z;
-            const float scale=std::sqrt(std::max(scaleSquared,1e-8f));
-            SKSE::log::info("[DBL-VR-caustic] eye {} world translation=[{:.1f} {:.1f} {:.1f}] scale={:.3f}",eye,r[0].w,r[1].w,r[2].w,scale);
-            for(int i=0;i<count;++i){
-                const V4 p=l[27+eye*count+i],c=l[41+i];
-                const float dx=p.x-r[0].w,dy=p.y-r[1].w,dz=p.z-r[2].w;
-                float local[3];
-                for(int j=0;j<3;++j)local[j]=(dx*(&r[0].x)[j]+dy*(&r[1].x)[j]+dz*(&r[2].x)[j])/std::max(scaleSquared,1e-8f);
-                const float distance=std::sqrt(local[0]*local[0]+local[1]*local[1]+(local[2]-b.w)*(local[2]-b.w));
-                const float radius=p.w/scale;
-                const int channel=i<4&&i<int(counts.y)?int((&channels.x)[i]):-1;
-                const char* verdict=!(std::isfinite(p.x)&&std::isfinite(p.w))||p.w<=0?"invalid position or radius":
-                    channel>3?"skipped: channel above 3":
-                    (channel<0||values.lighting.y==0)&&values.lighting.z==0?"rejected: needs a shadow channel":
-                    distance>=radius?"rejected: bottle outside the light's radius":
-                    distance<=std::max(b.x,b.y)*.6f?"rejected: light inside the bottle":
-                    std::max({c.x,c.y,c.z})<=0?"rejected: no colour":"usable";
-                SKSE::log::info("[DBL-VR-caustic]   light {} pos=[{:.1f} {:.1f} {:.1f}] radius={:.1f} color=[{:.2f} {:.2f} {:.2f}] channel={} local_distance={:.1f} local_radius={:.1f}: {}",
-                    i,p.x,p.y,p.z,p.w,c.x,c.y,c.z,channel,distance,radius,verdict);
-            }
-        }
-    }
-#endif
     void EnsureDepthSnapshot(ID3D11Device* device,D3D11_TEXTURE2D_DESC depthDesc,
                              const D3D11_SHADER_RESOURCE_VIEW_DESC& viewDesc){
         auto oldFormat=DXGI_FORMAT_UNKNOWN;
@@ -529,7 +466,7 @@ private:
                     ctx->PSSetConstantBuffers(13,1,&eyeBlock);
                     const float width=values.screen.x*.5f;
                     for(UINT eye=0;eye<2;++eye){
-                        const EyeConstants data{{width*float(eye),0,width,values.screen.y},eye,causticDebug?1u:0u,{}};
+                        const EyeConstants data{{width*float(eye),0,width,values.screen.y},eye,{}};
                         ctx->UpdateSubresource(eyeBlock,0,nullptr,&data,0,0);
                         const D3D11_VIEWPORT half{width*float(eye),0,width,values.screen.y,values.screen.z,values.screen.w};
                         ctx->RSSetViewports(1,&half);
@@ -548,8 +485,7 @@ private:
     }
 
     NativeConstantSlice world,camera,lights,donorLights,localDonor,receiverLights,receiverWorld;
-    struct EyeConstants { V4 area; UINT eye,debug,pad[2]; };
-    bool causticDebug=false;
+    struct EyeConstants { V4 area; UINT eye,pad[3]; };
     static_assert(sizeof(EyeConstants)==32);
     ComPtr<ID3D11Buffer> constants,relativeCaster,eyeConstants;
     ComPtr<ID3D11VertexShader> vertex,maskVertex;

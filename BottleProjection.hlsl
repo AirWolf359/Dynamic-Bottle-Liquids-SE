@@ -5,10 +5,7 @@
 // Skyrim VR: the caustic is drawn once per eye, into that eye's half of the
 // double-wide target. The world matrix, camera and point-light positions are
 // per eye, as in Bottle.hlsl. Light positions are [eye*count+i].
-// DebugMode (VRCausticDebug.enable) tints the caustic's rectangle by the test
-// that rejected each pixel, instead of discarding it.
-cbuffer ProjectionEye : register(b13) { float4 EyeArea; uint Eye; uint DebugMode; }; // this eye's x, y, width, height
-#define CAUSTIC_REJECT(code) {if(DebugMode)return DebugResult(code);discard;}
+cbuffer ProjectionEye : register(b13) { float4 EyeArea; uint Eye; }; // this eye's x, y, width, height
 cbuffer NativeGeometry : register(b2) { row_major float3x4 NativeWorldEyes[2] : packoffset(c0); };
 cbuffer NativeFrame : register(b12) { row_major float4x4 ViewProjEyes[2] : packoffset(c16); };
 cbuffer BodyLights : register(b0) {
@@ -50,7 +47,6 @@ cbuffer DonorLights : register(b7) {
 cbuffer DonorGeometry : register(b8) { row_major float3x4 DonorWorld; };
 #define BODY_POSITION(i) Positions[i]
 #define DONOR_POSITION(j) DonorPositions[j]
-#define CAUSTIC_REJECT(code) discard
 #endif
 cbuffer Projection : register(b10) {
     float4 FillPlane;
@@ -171,10 +167,6 @@ ProjectionVertex VS(uint vertex:SV_VertexID) {
     }
 #ifdef PROJECTION_MASK
     }
-#endif
-#ifdef DBL_PROJECTION_VR
-    // Debug: no usable light. Cover the whole eye so it shows as a grey tint.
-    if(best<=0&&DebugMode){output.light.w=-1;output.position=float4(vertex&1?1:-1,vertex&2?1:-1,0,1);}
 #endif
     if(best<=0)return output;
 
@@ -339,16 +331,6 @@ struct ProjectionColor {
     float4 focusedLight : SV_Target0;
     float4 transmission : SV_Target1;
 };
-#ifdef DBL_PROJECTION_VR
-ProjectionColor DebugResult(int code){
-    static const float3 tint[9]={float3(.04,.04,.04),float3(.35,0,0),float3(.35,.15,0),float3(.3,.3,0),float3(.2,0,.35),
-                                 float3(0,.3,.3),float3(.35,0,.3),float3(0,0,.4),float3(.35,.35,.35)};
-    ProjectionColor result;
-    result.focusedLight=float4(tint[clamp(code,0,8)],0);
-    result.transmission=1;
-    return result;
-}
-#endif
 
 #ifndef PROJECTION_MASK
 float receiverWeight(ProjectionVertex input,int2 pixel,float distanceFromLight,float projectionDistance,float cosine){
@@ -413,9 +395,6 @@ float4 PS(ProjectionVertex input) : SV_Target {
 #else
 ProjectionColor PS(ProjectionVertex input) {
 #endif
-#ifdef DBL_PROJECTION_VR
-    if(DebugMode&&input.light.w<0)return DebugResult(0);
-#endif
     int2 pixel=int2(input.position.xy);
     float depth=ReceiverDepth.Load(int3(pixel,0));
 #ifdef DBL_PROJECTION_VR
@@ -433,12 +412,12 @@ ProjectionColor PS(ProjectionVertex input) {
 #endif
     if(p.w<=0){MASK_REJECT(3);}
 #else
-    if(depth>=Screen.w||abs(CurrentDepth.Load(int3(pixel,0))-depth)>2e-6||p.w<=0)CAUSTIC_REJECT(1);
+    if(depth>=Screen.w||abs(CurrentDepth.Load(int3(pixel,0))-depth)>2e-6||p.w<=0)discard;
 #endif
 #ifndef PROJECTION_MASK
     float3 normal=cross(ddx(receiver),ddy(receiver));
     float normalLength=length(normal);
-    if(normalLength<=1e-8||normalLength>Body.x*Body.x)CAUSTIC_REJECT(2);
+    if(normalLength<=1e-8||normalLength>Body.x*Body.x)discard;
     normal/=normalLength;
     float3 view=toLocal(0)-receiver;
     if(dot(normal,view)<0)normal=-normal;
@@ -451,12 +430,12 @@ ProjectionColor PS(ProjectionVertex input) {
     if(distanceFromLight<=0){MASK_REJECT(4);}
     if(distanceFromLight>=input.light.w){MASK_REJECT(5);}
 #else
-    if(distanceFromLight<=0||distanceFromLight>=input.light.w)CAUSTIC_REJECT(3);
+    if(distanceFromLight<=0||distanceFromLight>=input.light.w)discard;
 #endif
     float3 direction=ray/distanceFromLight;
 #ifndef PROJECTION_MASK
     float cosine=saturate(dot(normal,-direction));
-    if(cosine<=0)CAUSTIC_REJECT(4);
+    if(cosine<=0)discard;
 #endif
 
 #ifdef PROJECTION_MASK
@@ -475,16 +454,16 @@ ProjectionColor PS(ProjectionVertex input) {
     float b=dot(origin,direction);
     float boundSquared=dot(Body.xz,Body.xz);
     float delta=b*b+boundSquared-dot(origin,origin);
-    if(delta<=0)CAUSTIC_REJECT(5);
+    if(delta<=0)discard;
     float reach=sqrt(delta);
     float2 bounds=float2(max(0,-b-reach),-b+reach);
-    if(bounds.y<=bounds.x||bounds.x>=distanceFromLight)CAUSTIC_REJECT(5);
-    if(bounds.y<distanceFromLight-Controls.w)CAUSTIC_REJECT(5);
+    if(bounds.y<=bounds.x||bounds.x>=distanceFromLight)discard;
+    if(bounds.y<distanceFromLight-Controls.w)discard;
     float2 radialStart=light.xy+direction.xy*bounds.x;
     float nearest=clamp(-dot(radialStart,direction.xy)/max(dot(direction.xy,direction.xy),1e-8),
                         0,bounds.y-bounds.x);
     float2 radialNearest=radialStart+direction.xy*nearest;
-    if(dot(radialNearest,radialNearest)>Body.x*Body.x)CAUSTIC_REJECT(6);
+    if(dot(radialNearest,radialNearest)>Body.x*Body.x)discard;
     float4 paths;
     bool cacheHit=TileSize.x>0 && distance(TileLight.xyz,light)<max(.02,Body.x*.005);
     float2 cacheUV=0;
@@ -522,8 +501,8 @@ ProjectionColor PS(ProjectionVertex input) {
     float glassLength=paths.x,liquidLength=paths.y,lastExit=paths.z;
     if(cacheHit)outerLength=glassLength+liquidLength;
     float projectionDistance=distanceFromLight-lastExit;
-    if(outerLength<=0||projectionDistance<=.1)CAUSTIC_REJECT(7);
-    if(projectionDistance>Controls.w)CAUSTIC_REJECT(7);
+    if(outerLength<=0||projectionDistance<=.1)discard;
+    if(projectionDistance>Controls.w)discard;
 
     float3 opticalDepth=glassLength*Controls.x+liquidLength*Absorption.rgb;
     float3 transmission=exp(-opticalDepth);
@@ -541,14 +520,6 @@ ProjectionColor PS(ProjectionVertex input) {
         caustic=Controls.z*weight*coverage*focus*wet*exp(-opticalDepth*.62)*
                 min(input.colorAndChannel.rgb,2)*.42;
     }
-#ifdef DBL_PROJECTION_VR
-    if(DebugMode){
-        ProjectionColor passed;
-        passed.focusedLight=float4(float3(.03,.3,.03)+caustic*20,0);
-        passed.transmission=1;
-        return passed;
-    }
-#endif
     float3 shadow=1-Controls.y*weight*coverage*(1-transmission);
     ProjectionColor result;
     result.focusedLight=float4(caustic,0);
