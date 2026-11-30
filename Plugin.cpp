@@ -1461,14 +1461,9 @@ bool render(ID3D11DeviceContext* ctx,UINT count,UINT start,INT base,NativeGlassO
     if(worldDistance&&gpu.bounds.w>=2&&gpu.bounds.z>0){
         inst.projectionSeen=frame;
         inst.projectionDistance=lodDistance;
-        // Skyrim VR: nearby opaque bottles cast their native shadow
-        // (DrawNativeOpaqueShadow). The projected shadow and caustic pass
-        // assumes one view and stays off.
-        if constexpr(!vrStereo){
-            const auto* point=inst.projectionLightFrame==frame?inst.projectionLight:nullptr;
-            PrepareBottleProjection(ctx,g,*profile,gpu,reflectionLighting,reflectionShadowed,point,
-                gpu.refraction.x&&sceneSnapshot.captures!=capturesBefore?&sceneSnapshot:nullptr);
-        }
+        const auto* point=inst.projectionLightFrame==frame?inst.projectionLight:nullptr;
+        PrepareBottleProjection(ctx,g,*profile,gpu,reflectionLighting,reflectionShadowed,point,
+            gpu.refraction.x&&sceneSnapshot.captures!=capturesBefore?&sceneSnapshot:nullptr);
     }
     detailTimer.Switch(dblui::BottleStage::Upload);
     if(lateDraw&&forwardDraws.enabled&&forwardDraws.optimized){
@@ -1903,7 +1898,8 @@ void setup(RE::BSShader* shader,RE::BSRenderPass* pass,uint32_t flags) {
     dblui::CPUCost hooks(dblui::CPUStage::Hooks);
     if(!pass||!pass->geometry)return;
     setupGeometry=pass->geometry;
-    if(!bottleProjection.Casters(frame).empty()&&pass->numLights&&pass->sceneLights&&
+    // Skyrim VR: the receiver shadow mask is not ported to stereo yet.
+    if(!vrStereo&&!bottleProjection.Casters(frame).empty()&&pass->numLights&&pass->sceneLights&&
        !SkipProjectionForNoShadow(*pass,WorldProjectionLights()))projectionReceiverPass=pass;
     if(pass->geometry->name=="Reflection"&&pass->geometry->parent){
         for(const auto& child:pass->geometry->parent->GetChildren()){

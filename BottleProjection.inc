@@ -1,5 +1,8 @@
 struct BottleProjection {
     static constexpr size_t maxPerFrame=6;
+    // Native constant registers the caustic reads: the world matrix (cb2), the
+    // camera (cb12) and the lights (PS cb2). Skyrim VR keeps two eyes of each.
+    static constexpr UINT worldRegisters=vrStereo?6:3,frameRegisters=vrStereo?24:12,lightRegisters=vrStereo?49:30;
     struct Constants {
         V4 plane,body,absorption,controls,screen,lighting,shape;
         V4 rings[16];
@@ -57,9 +60,9 @@ struct BottleProjection {
     void Initialize(ID3D11Device* device,const std::filesystem::path& directory){
         InitTiles(device,directory);
         ComPtr<ID3DBlob> code;
-        check(D3DReadFileToBlob((directory/"BottleProjectionVS.cso").c_str(),&code));
+        check(D3DReadFileToBlob((directory/(vrStereo?"BottleProjectionVSVR.cso":"BottleProjectionVS.cso")).c_str(),&code));
         check(device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&vertex));
-        check(D3DReadFileToBlob((directory/"BottleProjectionPS.cso").c_str(),code.ReleaseAndGetAddressOf()));
+        check(D3DReadFileToBlob((directory/(vrStereo?"BottleProjectionPSVR.cso":"BottleProjectionPS.cso")).c_str(),code.ReleaseAndGetAddressOf()));
         check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pixel));
         check(D3DReadFileToBlob((directory/"BottleShadowMaskVS.cso").c_str(),code.ReleaseAndGetAddressOf()));
         check(device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&maskVertex));
@@ -72,6 +75,10 @@ struct BottleProjection {
         check(device->CreateBuffer(&bufferDesc,nullptr,&constants));
         bufferDesc.ByteWidth=sizeof(V4)*4;
         check(device->CreateBuffer(&bufferDesc,nullptr,&relativeCaster));
+        if constexpr(vrStereo){
+            bufferDesc.ByteWidth=sizeof(EyeConstants);
+            check(device->CreateBuffer(&bufferDesc,nullptr,&eyeConstants));
+        }
         D3D11_BLEND_DESC blendDesc{};
         auto& color=blendDesc.RenderTarget[0];
         color.BlendEnable=TRUE;
@@ -280,8 +287,8 @@ struct BottleProjection {
         nativeFrame.Read(ctx,ranged.Get(),true,12);
         nativeLights.Read(ctx,ranged.Get(),false,2);
         waiting="Waiting for native camera and light constants";
-        if(!nativeWorld.Contains(3)||!nativeFrame.Contains(12)||
-           (!nativeLights.Contains(30)&&!reflection&&!useReceiver))return;
+        if(!nativeWorld.Contains(worldRegisters)||!nativeFrame.Contains(frameRegisters)||
+           (!nativeLights.Contains(lightRegisters)&&!reflection&&!useReceiver))return;
         waiting="Unable to copy the scene inputs";
         if(!SelectDepthView(device.Get(),depth.Get(),depthDesc))return;
         // Submit unbinds the world DSV before sampling. For a single receiver,
@@ -305,7 +312,7 @@ struct BottleProjection {
 
         world=std::move(nativeWorld);
         camera=std::move(nativeFrame);
-        lights=nativeLights.Contains(30)?std::move(nativeLights):NativeConstantSlice{};
+        lights=nativeLights.Contains(lightRegisters)?std::move(nativeLights):NativeConstantSlice{};
         shadow=std::move(receiverShadow);
         donorLights=useReceiver?receiverLights:(reflection?*reflection:NativeConstantSlice{});
         localDonor=useReceiver?receiverWorld:NativeConstantSlice{};
@@ -384,7 +391,12 @@ private:
         OpticalState saved(ctx);
         ComPtr<ID3D11DeviceContext1> ranged;
         ctx->QueryInterface(IID_PPV_ARGS(&ranged));
+#ifdef DBL_SKYRIM_VR
+        // Slot 13 carries the eye of the VR caustic draw.
+        const UINT vertexSlots[]={0,2,7,8,9,10,12,13}, pixelSlots[]={2,9,10,11,13};
+#else
         const UINT vertexSlots[]={0,2,7,8,9,10,12}, pixelSlots[]={2,9,10,11};
+#endif
         NativeConstantSlice oldVS[std::size(vertexSlots)],oldPS[std::size(pixelSlots)];
         for(size_t i=0;i<std::size(vertexSlots);++i)oldVS[i].Read(ctx,ranged.Get(),true,vertexSlots[i]);
         for(size_t i=0;i<std::size(pixelSlots);++i)oldPS[i].Read(ctx,ranged.Get(),false,pixelSlots[i]);
@@ -443,7 +455,26 @@ private:
         ctx->QueryInterface(IID_PPV_ARGS(&annotation));
         const bool marked=annotation&&annotation->GetStatus();
         if(marked)annotation->BeginEvent(writingMask?L"DBL fireplace shadow mask":L"DBL bottle caustic");
-        {dblui::GPUCost timing(ctx,writingMask?dblui::GPUStage::Compose:dblui::GPUStage::CausticReceiver);ctx->Draw(4,0);}
+        {
+            dblui::GPUCost timing(ctx,writingMask?dblui::GPUStage::Compose:dblui::GPUStage::CausticReceiver);
+            if constexpr(vrStereo){
+                // Skyrim VR: one draw per eye, each in its half of the double-wide
+                // target. The receiver mask is not ported to stereo yet.
+                if(!writingMask&&eyeConstants){
+                    auto* eyeBlock=eyeConstants.Get();
+                    ctx->VSSetConstantBuffers(13,1,&eyeBlock);
+                    ctx->PSSetConstantBuffers(13,1,&eyeBlock);
+                    const float width=values.screen.x*.5f;
+                    for(UINT eye=0;eye<2;++eye){
+                        const EyeConstants data{{width*float(eye),0,width,values.screen.y},eye,{}};
+                        ctx->UpdateSubresource(eyeBlock,0,nullptr,&data,0,0);
+                        const D3D11_VIEWPORT half{width*float(eye),0,width,values.screen.y,values.screen.z,values.screen.w};
+                        ctx->RSSetViewports(1,&half);
+                        ctx->Draw(4,0);
+                    }
+                }
+            }else ctx->Draw(4,0);
+        }
         if(marked)annotation->EndEvent();
         if(writingMask){
             auto* old=previousCluster.Get();ctx->VSSetShaderResources(35,1,&old);
@@ -454,7 +485,9 @@ private:
     }
 
     NativeConstantSlice world,camera,lights,donorLights,localDonor,receiverLights,receiverWorld;
-    ComPtr<ID3D11Buffer> constants,relativeCaster;
+    struct EyeConstants { V4 area; UINT eye,pad[3]; };
+    static_assert(sizeof(EyeConstants)==32);
+    ComPtr<ID3D11Buffer> constants,relativeCaster,eyeConstants;
     ComPtr<ID3D11VertexShader> vertex,maskVertex;
     ComPtr<ID3D11PixelShader> pixel,maskPixel;
     ComPtr<ID3D11BlendState> modulate,maskMultiply;

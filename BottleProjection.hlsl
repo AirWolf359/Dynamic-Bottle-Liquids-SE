@@ -1,5 +1,32 @@
 // Project a bounded, light-attached transmission footprint onto opaque scene depth.
 // Trace the tapered radial sections and apply Beer–Lambert attenuation.
+#if defined(DBL_VR)&&!defined(PROJECTION_MASK)
+#define DBL_PROJECTION_VR 1
+// Skyrim VR: the caustic is drawn once per eye, into that eye's half of the
+// double-wide target. The world matrix, camera and point-light positions are
+// per eye, as in Bottle.hlsl. Light positions are [eye*count+i].
+cbuffer ProjectionEye : register(b13) { float4 EyeArea; uint Eye; }; // this eye's x, y, width, height
+cbuffer NativeGeometry : register(b2) { row_major float3x4 NativeWorldEyes[2] : packoffset(c0); };
+cbuffer NativeFrame : register(b12) { row_major float4x4 ViewProjEyes[2] : packoffset(c16); };
+cbuffer BodyLights : register(b0) {
+    float4 BodyChannels : packoffset(c14);
+    float4 PositionsEyes[14] : packoffset(c27);
+    float4 Colors[7] : packoffset(c41);
+    float2 Counts : packoffset(c48);
+};
+cbuffer DonorLights : register(b7) {
+    float4 DonorChannels : packoffset(c14);
+    float4 DonorPositionsEyes[14] : packoffset(c27);
+    float4 DonorColors[7] : packoffset(c41);
+    float2 DonorCounts : packoffset(c48);
+};
+cbuffer DonorGeometry : register(b8) { row_major float3x4 DonorWorldEyes[2]; };
+#define NativeWorld NativeWorldEyes[Eye]
+#define ViewProj ViewProjEyes[Eye]
+#define DonorWorld DonorWorldEyes[Eye]
+#define BODY_POSITION(i) PositionsEyes[Eye*(uint)clamp((int)Counts.x,0,7)+(i)]
+#define DONOR_POSITION(j) DonorPositionsEyes[Eye*(uint)clamp((int)DonorCounts.x,0,7)+(j)]
+#else
 cbuffer NativeGeometry : register(b2) { row_major float3x4 NativeWorld; };
 #ifdef PROJECTION_MASK
 cbuffer RelativeCasterGeometry : register(b9) { row_major float3x4 RelativeCaster; float4 ReceiverLightOffsetRadius; };
@@ -18,6 +45,9 @@ cbuffer DonorLights : register(b7) {
     float2 DonorCounts : packoffset(c29);
 };
 cbuffer DonorGeometry : register(b8) { row_major float3x4 DonorWorld; };
+#define BODY_POSITION(i) Positions[i]
+#define DONOR_POSITION(j) DonorPositions[j]
+#endif
 cbuffer Projection : register(b10) {
     float4 FillPlane;
     float4 Body;        // maximum outer radius XY, axial half-height, local center Z
@@ -123,12 +153,12 @@ ProjectionVertex VS(uint vertex:SV_VertexID) {
     [loop]for(int i=0;i<min((int)Counts.x,7);++i){
         int channel=i<4&&i<(int)Counts.y?(int)BodyChannels[i]:-1;
         if(channel>3)continue;
-        considerLight(Positions[i],Colors[i].rgb,channel,Lighting.x>0,best,output.light,output.colorAndChannel);
+        considerLight(BODY_POSITION(i),Colors[i].rgb,channel,Lighting.x>0,best,output.light,output.colorAndChannel);
     }
     [loop]for(int j=0;j<min((int)min(DonorCounts.x,DonorCounts.y),4);++j){
         int channel=(int)DonorChannels[j];
         if(channel<0||channel>3)continue;
-        float4 position=DonorPositions[j];
+        float4 position=DONOR_POSITION(j);
         if(Lighting.w>0){
             position.xyz=mul(DonorWorld,float4(position.xyz,1));
             position.w*=length(DonorWorld[0].xyz);
@@ -367,7 +397,11 @@ ProjectionColor PS(ProjectionVertex input) {
 #endif
     int2 pixel=int2(input.position.xy);
     float depth=ReceiverDepth.Load(int3(pixel,0));
+#ifdef DBL_PROJECTION_VR
+    float2 ndc=(input.position.xy-EyeArea.xy)/EyeArea.zw*float2(2,-2)+float2(-1,1);
+#else
     float2 ndc=input.position.xy/Screen.xy*float2(2,-2)+float2(-1,1);
+#endif
     float4 clip=float4(ndc,(depth-Screen.z)/(Screen.w-Screen.z),1);
     float4 p=float4(dot(input.inverse0,clip),dot(input.inverse1,clip),dot(input.inverse2,clip),dot(input.inverse3,clip));
     float3 receiver=toLocal(p.xyz/max(p.w,1e-8));
