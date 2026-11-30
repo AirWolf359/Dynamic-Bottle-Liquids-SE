@@ -78,6 +78,8 @@ struct BottleProjection {
         if constexpr(vrStereo){
             bufferDesc.ByteWidth=sizeof(EyeConstants);
             check(device->CreateBuffer(&bufferDesc,nullptr,&eyeConstants));
+            causticDebug=std::filesystem::exists(directory/"VRCausticDebug.enable");
+            if(causticDebug)SKSE::log::info("[DBL-VR-caustic] Debug tint enabled (VRCausticDebug.enable)");
         }
         D3D11_BLEND_DESC blendDesc{};
         auto& color=blendDesc.RenderTarget[0];
@@ -466,7 +468,7 @@ private:
                     ctx->PSSetConstantBuffers(13,1,&eyeBlock);
                     const float width=values.screen.x*.5f;
                     for(UINT eye=0;eye<2;++eye){
-                        const EyeConstants data{{width*float(eye),0,width,values.screen.y},eye,{}};
+                        const EyeConstants data{{width*float(eye),0,width,values.screen.y},eye,causticDebug?1u:0u,{}};
                         ctx->UpdateSubresource(eyeBlock,0,nullptr,&data,0,0);
                         const D3D11_VIEWPORT half{width*float(eye),0,width,values.screen.y,values.screen.z,values.screen.w};
                         ctx->RSSetViewports(1,&half);
@@ -485,7 +487,8 @@ private:
     }
 
     NativeConstantSlice world,camera,lights,donorLights,localDonor,receiverLights,receiverWorld;
-    struct EyeConstants { V4 area; UINT eye,pad[3]; };
+    struct EyeConstants { V4 area; UINT eye,debug,pad[2]; };
+    bool causticDebug=false;
     static_assert(sizeof(EyeConstants)==32);
     ComPtr<ID3D11Buffer> constants,relativeCaster,eyeConstants;
     ComPtr<ID3D11VertexShader> vertex,maskVertex;

@@ -1113,6 +1113,17 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
     try{
         const auto* renderer=mayHaveLight?RE::BSGraphics::Renderer::GetRendererData():nullptr;
         const bool directLightMask=mayHaveLight&&(reflectionShadowed||bool(NativeSunShadow(ctx)));
+#ifdef DBL_SKYRIM_VR
+        static bool reportedLights=false;
+        if(!reportedLights&&active){
+            reportedLights=true;
+            unsigned points=0;
+            for(unsigned i=0;active->sceneLights&&i<active->numLights;++i)
+                if(active->sceneLights[i]&&active->sceneLights[i]->pointLight)++points;
+            SKSE::log::info("[DBL-VR-caustic] First caustic attempt on {}: pass_lights={} point_lights={} may_have_light={} light_mask={} donor={} local_lights={}",
+                g->name.c_str(),active->numLights,points,mayHaveLight,directLightMask,bool(reflection),data.lighting.x>0);
+        }
+#endif
         // Nearby targets are fixed for the frame.
         const bool multiple=bool(nearbyProjections[1].body);
         bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight);
