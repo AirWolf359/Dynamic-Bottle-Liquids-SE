@@ -808,6 +808,14 @@ void SelectNearbyProjections(){
         std::move_backward(slot,end-1,end);
         *slot=entry;
     }
+#ifdef DBL_SKYRIM_VR
+    static bool reported=false;
+    if(!reported&&nearbyProjections.front().body){
+        reported=true;
+        SKSE::log::info("[DBL-VR-shadow] First nearby shadow caster: {} at {:.0f} units",
+            nearbyProjections.front().body->name.c_str(),nearbyProjections.front().distance);
+    }
+#endif
 }
 
 bool ProjectionTargets(const RE::BSGeometry* body){
@@ -860,6 +868,14 @@ void DrawNativeOpaqueShadow(ID3D11DeviceContext* ctx,UINT count,UINT start,INT b
     for(const auto& candidate:nearbyProjections){
         const auto* body=candidate.body.get();
         if(!body||body->parent!=fitting.parent)continue;
+#ifdef DBL_SKYRIM_VR
+        static bool siblingReported=false;
+        if(!siblingReported){
+            siblingReported=true;
+            SKSE::log::info("[DBL-VR-shadow] First native draw beside a nearby bottle: {} beside {} ({} indices, start {}, base {}); opaque={}",
+                body->name.c_str(),fitting.name.c_str(),count,start,base,UsesNativeOpaqueShadow(body));
+        }
+#endif
         const auto* light=SingleProjectionPointLight(*utilityPass);
         bottleProjection.ObserveAtlas(ctx,body,light,frame);
         if(!start&&!base&&body!=&fitting&&UsesNativeOpaqueShadow(body)){
