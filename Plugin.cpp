@@ -2040,7 +2040,7 @@ void ValidateBottleCoverage(){
 }
 #ifdef DBL_SKYRIM_VR
 // VR fork: upstream release (1.1.0) plus the VR build number.
-constexpr REL::Version releaseVersion{1,1,0,3};
+constexpr REL::Version releaseVersion{1,1,0,4};
 #else
 constexpr REL::Version releaseVersion{1,1,0,0};
 #endif
