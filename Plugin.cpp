@@ -36,6 +36,20 @@
 
 namespace {
 using Microsoft::WRL::ComPtr;
+// The index count of a shape's whole mesh. Skyrim VR: BSTriShape's triangle
+// count reads 0 at CommonLib's VR offset, so it comes from the shape's own
+// 16-bit index buffer instead.
+UINT TriShapeIndexCount(const RE::BSTriShape& shape){
+#ifdef DBL_SKYRIM_VR
+    const auto* mesh=shape.GetGeometryRuntimeData().rendererData;
+    if(!mesh||!mesh->indexBuffer)return 0;
+    D3D11_BUFFER_DESC desc{};
+    reinterpret_cast<ID3D11Buffer*>(mesh->indexBuffer)->GetDesc(&desc);
+    return desc.ByteWidth/sizeof(std::uint16_t);
+#else
+    return 3u*shape.GetTrishapeRuntimeData().triangleCount;
+#endif
+}
 #include "LiquidTextureAnimation.h"
 #include "LiquidTextureSlosh.h"
 using nuka::Vec; using nuka::V4;
@@ -629,7 +643,7 @@ void RegisterElSopaFitting(RE::BSGeometry* bottle){
         auto* key=reinterpret_cast<ID3D11Buffer*>(mesh->indexBuffer);
         auto [begin,end]=elSopaFittings.equal_range(key);
         for(auto it=begin;it!=end;++it)if(it->second.bottle.get()==bottle&&it->second.geometry.get()==tri){it->second.visible=frame;return;}
-        const UINT n=3u*tri->GetTrishapeRuntimeData().triangleCount;
+        const UINT n=TriShapeIndexCount(*tri);
         elSopaFittings.emplace(key,ElSopaFitting{RE::NiPointer<RE::BSGeometry>(bottle),RE::NiPointer<RE::BSGeometry>(tri),n,frame});
         fittingIndexCounts.insert(n);
         return;
@@ -855,12 +869,12 @@ void ReportVRNativeShadow(ID3D11DeviceContext* ctx,const RE::BSGeometry& body,co
         ++checksReported;
         const auto& fittingData=fitting.GetGeometryRuntimeData();
         const bool shapes=fitting.GetType()==RE::BSGeometry::Type::kTriShape&&body.GetType()==RE::BSGeometry::Type::kTriShape;
-        const unsigned triangles=fitting.GetType()==RE::BSGeometry::Type::kTriShape?
-            unsigned(static_cast<const RE::BSTriShape&>(fitting).GetTrishapeRuntimeData().triangleCount):0u;
+        const unsigned expected=fitting.GetType()==RE::BSGeometry::Type::kTriShape?
+            TriShapeIndexCount(static_cast<const RE::BSTriShape&>(fitting)):0u;
         SKSE::log::info("[DBL-VR-shadow] Fitting checks for {} beside {}: same_parent={} trishapes={} fitting_alpha={} fitting_skin={} body_skin={} indices={} expected={} immediate_context={}",
             body.name.c_str(),fitting.name.c_str(),body.parent&&body.parent==fitting.parent,shapes,
             bool(fittingData.properties[0]),bool(fittingData.skinInstance),bool(body.GetGeometryRuntimeData().skinInstance),
-            count,3*triangles,ctx->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE);
+            count,expected,ctx->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE);
     }
     if(stats.fits&&!stats.atlas&&!atlasReported){
         atlasReported=true;
