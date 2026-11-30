@@ -447,7 +447,8 @@ bool supportedTargets(ID3D11DeviceContext* ctx,D3D11_RENDER_TARGET_VIEW_DESC* pr
     ID3D11RenderTargetView* targets[8]{}; ctx->OMGetRenderTargets(8,targets,nullptr);
     if(primary&&targets[0])targets[0]->GetDesc(primary);
     bool single=targets[0]!=nullptr; for(int i=1;i<8;i++)if(targets[i])single=false;
-    bool world=targets[0]&&targets[1]&&targets[2];
+    // Vanilla Skyrim VR binds only MAIN and the TAA mask for bottle draws; Community Shaders adds the third.
+    bool world=targets[0]&&targets[1]&&(targets[2]||vrStereo);
     const DXGI_FORMAT expected[]={DXGI_FORMAT_R11G11B10_FLOAT,DXGI_FORMAT_R8G8_UNORM,DXGI_FORMAT_R11G11B10_FLOAT};
     for(int i=0;i<8;i++){
         if(i>=3){if(targets[i])world=false;}
