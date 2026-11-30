@@ -1112,7 +1112,17 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
     const bool mayHaveLight=CausticMayHaveLight(active,WorldProjectionLights(),g->world,data.body,reflectionShadowed||useReceiver);
     try{
         const auto* renderer=mayHaveLight?RE::BSGraphics::Renderer::GetRendererData():nullptr;
-        const bool directLightMask=mayHaveLight&&(reflectionShadowed||bool(NativeSunShadow(ctx)));
+#ifdef DBL_SKYRIM_VR
+        // NativeSunShadow attaches the frame's mask to VR bottle draws whose t14
+        // is empty. A caustic keeps to shadowed lights only under a mask the
+        // engine bound itself, as in SE.
+        ComPtr<ID3D11ShaderResourceView> engineMask;
+        ctx->PSGetShaderResources(14,1,&engineMask);
+        const bool nativeMask=engineMask&&NativeSunShadow(ctx);
+#else
+        const bool nativeMask=bool(NativeSunShadow(ctx));
+#endif
+        const bool directLightMask=mayHaveLight&&(reflectionShadowed||nativeMask);
 #ifdef DBL_SKYRIM_VR
         static bool reportedLights=false;
         if(!reportedLights&&active){

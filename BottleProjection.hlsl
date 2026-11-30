@@ -341,7 +341,7 @@ struct ProjectionColor {
 };
 #ifdef DBL_PROJECTION_VR
 ProjectionColor DebugResult(int code){
-    static const float3 tint[9]={float3(.2,.2,.2),float3(.35,0,0),float3(.35,.15,0),float3(.3,.3,0),float3(.2,0,.35),
+    static const float3 tint[9]={float3(.04,.04,.04),float3(.35,0,0),float3(.35,.15,0),float3(.3,.3,0),float3(.2,0,.35),
                                  float3(0,.3,.3),float3(.35,0,.3),float3(0,0,.4),float3(.35,.35,.35)};
     ProjectionColor result;
     result.focusedLight=float4(tint[clamp(code,0,8)],0);
