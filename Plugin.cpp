@@ -849,6 +849,19 @@ void ReportVRNativeShadow(ID3D11DeviceContext* ctx,const RE::BSGeometry& body,co
         SKSE::log::info("[DBL-VR-shadow] Opaque bottle {} beside {} ({} indices): fitting_checks={} atlas={} drawn={} confirmed={}",
             body.name.c_str(),fitting.name.c_str(),count,stats.fits,stats.atlas,stats.draws,stats.confirmed);
     }
+    static int checksReported=0;
+    if(!stats.fits&&checksReported<3){
+        // The fitting checks NativeOpaqueShadow::Draw runs before counting a fit.
+        ++checksReported;
+        const auto& fittingData=fitting.GetGeometryRuntimeData();
+        const bool shapes=fitting.GetType()==RE::BSGeometry::Type::kTriShape&&body.GetType()==RE::BSGeometry::Type::kTriShape;
+        const unsigned triangles=fitting.GetType()==RE::BSGeometry::Type::kTriShape?
+            unsigned(static_cast<const RE::BSTriShape&>(fitting).GetTrishapeRuntimeData().triangleCount):0u;
+        SKSE::log::info("[DBL-VR-shadow] Fitting checks for {} beside {}: same_parent={} trishapes={} fitting_alpha={} fitting_skin={} body_skin={} indices={} expected={} immediate_context={}",
+            body.name.c_str(),fitting.name.c_str(),body.parent&&body.parent==fitting.parent,shapes,
+            bool(fittingData.properties[0]),bool(fittingData.skinInstance),bool(body.GetGeometryRuntimeData().skinInstance),
+            count,3*triangles,ctx->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE);
+    }
     if(stats.fits&&!stats.atlas&&!atlasReported){
         atlasReported=true;
         ComPtr<ID3D11RenderTargetView> color;ComPtr<ID3D11DepthStencilView> depth;
