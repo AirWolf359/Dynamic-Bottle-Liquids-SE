@@ -52,7 +52,7 @@ The VR DLL loads only in Skyrim VR, and the Nexus SE/AE DLL doesn't load in VR. 
 - Fully opaque bottles cast their shadow into point-light shadow maps, as in SE and AE.
 - Caustics are drawn in each eye. Community Shaders' Light Limit Fix moves point lights out of the per-object light list that caustics read, so with it enabled, bottles cast no caustics.
 - The projected shadows of see-through bottles assume a single view and are off in VR for now.
-- The compact performance overlay hasn't been tested in VR.
+- The compact performance overlay only shows while the SKSE menu is open. In SE and AE it stays on screen.
 
 How the liquid looks depends on the bottle replacer's compatibility patch, as it does in SE and AE. For example, the Skyking Potent Potables patch deliberately draws opaque, textured liquid.
 
