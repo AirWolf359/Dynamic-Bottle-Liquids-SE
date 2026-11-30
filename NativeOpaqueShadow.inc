@@ -27,7 +27,7 @@ struct NativeOpaqueShadow {
                     (fitting.name!="MeadSolid:3"||fittingIndices!=324))return;
         }else if(fitting.GetGeometryRuntimeData().properties[0]||fitting.GetGeometryRuntimeData().skinInstance||
                  body.GetGeometryRuntimeData().skinInstance||
-                 fittingIndices!=3u*static_cast<const RE::BSTriShape&>(fitting).GetTrishapeRuntimeData().triangleCount)return;
+                 fittingIndices!=TriShapeIndexCount(static_cast<const RE::BSTriShape&>(fitting)))return;
         if(ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return;
         BeginFrame(ctx,frame);
         ++stats.fits;
@@ -45,7 +45,7 @@ struct NativeOpaqueShadow {
         const auto* bodyMesh=body.GetGeometryRuntimeData().rendererData;
         if(!fittingMesh||!bodyMesh||!bodyMesh->vertexBuffer||!bodyMesh->indexBuffer||
            body.GetType()!=RE::BSGeometry::Type::kTriShape)return;
-        const UINT count=3u*static_cast<const RE::BSTriShape&>(body).GetTrishapeRuntimeData().triangleCount;
+        const UINT count=TriShapeIndexCount(static_cast<const RE::BSTriShape&>(body));
         auto vertexDesc=bodyMesh->vertexDesc;
         const UINT stride=vertexDesc.GetSize();
         auto fittingDesc=fittingMesh->vertexDesc;
