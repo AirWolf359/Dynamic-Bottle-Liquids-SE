@@ -59,6 +59,8 @@ jobs += [
     ('TmdShellOptics', 'TmdShellOpticsVR', 'main', 'ps_5_0', ['DBL_VR']),
     ('BottleProjection', 'BottleProjectionVSVR', 'VS', 'vs_5_0', ['DBL_VR']),
     ('BottleProjection', 'BottleProjectionPSVR', 'PS', 'ps_5_0', ['DBL_VR']),
+    ('BottleProjection', 'BottleShadowMaskVSVR', 'VS', 'vs_5_0', ['PROJECTION_MASK', 'DBL_VR']),
+    ('BottleProjection', 'BottleShadowMaskPSVR', 'PS', 'ps_5_0', ['PROJECTION_MASK', 'DBL_VR']),
 ]
 
 

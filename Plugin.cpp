@@ -1024,6 +1024,13 @@ struct BottleReceiverMaskBinding {
                 candidates=FindProjectionReceiverCandidates(*point);
                 if(!candidates->count)return;
             }
+#ifdef DBL_SKYRIM_VR
+            // NativeSunShadow attaches the frame's mask to VR draws whose t14 is
+            // empty. A receiver gets the modified mask only where the engine bound one.
+            ComPtr<ID3D11ShaderResourceView> engineMask;
+            ctx->PSGetShaderResources(14,1,&engineMask);
+            if(!engineMask||BottleProjection::UnreadableLightList(ctx))return;
+#endif
             auto mask=validateMask();
             if(!mask)return;
             ComPtr<ID3D11BlendState> blend;
@@ -1040,6 +1047,13 @@ struct BottleReceiverMaskBinding {
             }
             original=std::move(mask);
             context->PSSetShaderResources(14,1,&modified);
+#ifdef DBL_SKYRIM_VR
+            static bool reportedBound=false;
+            if(!reportedBound){
+                reportedBound=true;
+                SKSE::log::info("[DBL-VR-receiver] See-through bottle shadow applied, first on {}",pass->geometry?pass->geometry->name.c_str():"?");
+            }
+#endif
         }catch(const std::exception& e){
             static bool reported=false;
             if(!reported){
@@ -1920,8 +1934,7 @@ void setup(RE::BSShader* shader,RE::BSRenderPass* pass,uint32_t flags) {
     dblui::CPUCost hooks(dblui::CPUStage::Hooks);
     if(!pass||!pass->geometry)return;
     setupGeometry=pass->geometry;
-    // Skyrim VR: the receiver shadow mask is not ported to stereo yet.
-    if(!vrStereo&&!bottleProjection.Casters(frame).empty()&&pass->numLights&&pass->sceneLights&&
+    if(!bottleProjection.Casters(frame).empty()&&pass->numLights&&pass->sceneLights&&
        !SkipProjectionForNoShadow(*pass,WorldProjectionLights()))projectionReceiverPass=pass;
     if(pass->geometry->name=="Reflection"&&pass->geometry->parent){
         for(const auto& child:pass->geometry->parent->GetChildren()){

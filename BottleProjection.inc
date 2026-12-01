@@ -29,7 +29,7 @@ struct BottleProjection {
         NativeConstantSlice geometry,lighting;
         geometry.Read(ctx,ranged.Get(),true,2);
         lighting.Read(ctx,ranged.Get(),false,2);
-        if(geometry.Contains(3)&&lighting.Contains(30)&&
+        if(geometry.Contains(worldRegisters)&&lighting.Contains(lightRegisters)&&
            receiverWorld.Copy(ctx,device.Get(),geometry)&&receiverLights.Copy(ctx,device.Get(),lighting)){
             receiverFrame=frame;
             receiverOrigin=origin;
@@ -64,9 +64,9 @@ struct BottleProjection {
         check(device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&vertex));
         check(D3DReadFileToBlob((directory/(vrStereo?"BottleProjectionPSVR.cso":"BottleProjectionPS.cso")).c_str(),code.ReleaseAndGetAddressOf()));
         check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pixel));
-        check(D3DReadFileToBlob((directory/"BottleShadowMaskVS.cso").c_str(),code.ReleaseAndGetAddressOf()));
+        check(D3DReadFileToBlob((directory/(vrStereo?"BottleShadowMaskVSVR.cso":"BottleShadowMaskVS.cso")).c_str(),code.ReleaseAndGetAddressOf()));
         check(device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&maskVertex));
-        check(D3DReadFileToBlob((directory/"BottleShadowMaskPS.cso").c_str(),code.ReleaseAndGetAddressOf()));
+        check(D3DReadFileToBlob((directory/(vrStereo?"BottleShadowMaskPSVR.cso":"BottleShadowMaskPS.cso")).c_str(),code.ReleaseAndGetAddressOf()));
         check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&maskPixel));
 
         D3D11_BUFFER_DESC bufferDesc{};
@@ -176,7 +176,7 @@ struct BottleProjection {
         ctx->QueryInterface(IID_PPV_ARGS(&ranged));
         NativeConstantSlice frameConstants;
         frameConstants.Read(ctx,ranged.Get(),true,12);
-        if(!frameConstants.Contains(12)||!SelectDepthView(device.Get(),depth.Get(),depthDesc))return;
+        if(!frameConstants.Contains(frameRegisters)||!SelectDepthView(device.Get(),depth.Get(),depthDesc))return;
         if(maskSource!=source){
             maskDesc.Format=maskView.Format;
             maskDesc.Usage=D3D11_USAGE_DEFAULT;
@@ -321,6 +321,24 @@ struct BottleProjection {
         submitted[submittedCount++]=body;
     }
 
+    // Skyrim VR: Light Limit Fix empties the per-object light arrays, and the
+    // mask then reads its light list (t35). Community Shaders 1.9.1 stores 80
+    // bytes per light; any other layout leaves the mask without a light, so
+    // skip the copy and draws.
+    static bool UnreadableLightList(ID3D11DeviceContext* ctx){
+        ComPtr<ID3D11ShaderResourceView> cluster;
+        ctx->PSGetShaderResources(35,1,&cluster);
+        if(!cluster)return false;
+        ComPtr<ID3D11Resource> resource;cluster->GetResource(&resource);
+        ComPtr<ID3D11Buffer> buffer;
+        if(FAILED(resource.As(&buffer)))return false;
+        D3D11_BUFFER_DESC desc{};buffer->GetDesc(&desc);
+        if(desc.StructureByteStride==80)return false;
+        static bool reported=false;
+        if(!reported){reported=true;SKSE::log::info("[DBL-VR-receiver] Light Limit Fix stores {} bytes per light; see-through bottle shadows need 80 and are skipped",desc.StructureByteStride);}
+        return true;
+    }
+
 private:
     void EnsureDepthSnapshot(ID3D11Device* device,D3D11_TEXTURE2D_DESC depthDesc,
                              const D3D11_SHADER_RESOURCE_VIEW_DESC& viewDesc){
@@ -459,8 +477,8 @@ private:
             dblui::GPUCost timing(ctx,writingMask?dblui::GPUStage::Compose:dblui::GPUStage::CausticReceiver);
             if constexpr(vrStereo){
                 // Skyrim VR: one draw per eye, each in its half of the double-wide
-                // target. The receiver mask is not ported to stereo yet.
-                if(!writingMask&&eyeConstants){
+                // target, for the caustic and the receiver mask alike.
+                if(eyeConstants){
                     auto* eyeBlock=eyeConstants.Get();
                     ctx->VSSetConstantBuffers(13,1,&eyeBlock);
                     ctx->PSSetConstantBuffers(13,1,&eyeBlock);

@@ -198,6 +198,13 @@ template<int Variant> struct VRDrawHooks {
             if(DrawTmdInstanced(c,n,i,s,b,si,drawIndexedInstanced))return;
             // A cork or fitting's draw: read its lighting for the bottle, then draw it as is.
             CaptureVRFittingDraw(c,n);
+            // A surface lit by a bottle's shadowing point light draws with the
+            // projected mask at t14, as SE's DrawBottle does for receivers.
+            if(projectionReceiverPass&&!tmdReflectionBody){
+                BottleReceiverMaskBinding receiverMask(c,projectionReceiverPass);
+                drawIndexedInstanced(c,n,i,s,b,si);
+                return;
+            }
         }
         drawIndexedInstanced(c,n,i,s,b,si);
     }
