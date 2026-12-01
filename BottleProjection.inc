@@ -322,9 +322,9 @@ struct BottleProjection {
     }
 
     // Skyrim VR: Light Limit Fix empties the per-object light arrays, and the
-    // mask then reads its light list (t35). Community Shaders 1.9.1 stores 80
-    // bytes per light; any other layout leaves the mask without a light, so
-    // skip the copy and draws.
+    // mask then reads its light list (t35). The VR mask reads Community Shaders
+    // Expanded's layout, 96 bytes per light with a position per eye; any other
+    // layout leaves the mask without a light, so skip the copy and draws.
     static bool UnreadableLightList(ID3D11DeviceContext* ctx){
         ComPtr<ID3D11ShaderResourceView> cluster;
         ctx->PSGetShaderResources(35,1,&cluster);
@@ -333,9 +333,9 @@ struct BottleProjection {
         ComPtr<ID3D11Buffer> buffer;
         if(FAILED(resource.As(&buffer)))return false;
         D3D11_BUFFER_DESC desc{};buffer->GetDesc(&desc);
-        if(desc.StructureByteStride==80)return false;
+        if(desc.StructureByteStride==96)return false;
         static bool reported=false;
-        if(!reported){reported=true;SKSE::log::info("[DBL-VR-receiver] Light Limit Fix stores {} bytes per light; see-through bottle shadows need 80 and are skipped",desc.StructureByteStride);}
+        if(!reported){reported=true;SKSE::log::info("[DBL-VR-receiver] Light Limit Fix stores {} bytes per light; see-through bottle shadows need 96 and are skipped",desc.StructureByteStride);}
         return true;
     }
 

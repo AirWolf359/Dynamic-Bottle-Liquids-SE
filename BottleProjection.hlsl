@@ -125,24 +125,38 @@ void considerLight(float4 nativePosition,float3 color,int channel,bool local,
 
 #ifdef PROJECTION_MASK
 // Light Limit Fix moves shadowed points out of the vanilla per-geometry arrays.
+#ifdef DBL_PROJECTION_VR
+// Skyrim VR's Light Limit Fix (Community Shaders Expanded) keeps one
+// camera-relative position per eye: 96 bytes per light.
+struct ReceiverClusterLight {
+    float4 colorFade, radiusData, positionEyes[2];
+    uint4 roomFlags, metadata;
+};
+#define CLUSTER_STRIDE 96
+#define CLUSTER_POSITION(l) (l).positionEyes[Eye]
+#else
 struct ReceiverClusterLight {
     float4 colorFade, radiusData, positionWS;
     uint4 roomFlags, metadata;
 };
+#define CLUSTER_STRIDE 80
+#define CLUSTER_POSITION(l) (l).positionWS
+#endif
 StructuredBuffer<ReceiverClusterLight> ReceiverClusterLights : register(t35);
 cbuffer ReceiverStrict : register(b3){uint4 ReceiverHeader;};
 bool clusteredReceiver(inout float best,inout ProjectionVertex output){
     if(ReceiverLightOffsetRadius.w<=0 || !(ReceiverHeader.z&15))return false;
     float3 expected=ReceiverLightOffsetRadius.xyz+float3(NativeWorld[0].w,NativeWorld[1].w,NativeWorld[2].w);
     uint count,stride;ReceiverClusterLights.GetDimensions(count,stride);
-    if(stride!=80)return false;
+    if(stride!=CLUSTER_STRIDE)return false;
     [loop]for(uint i=0;i<count;++i){
         ReceiverClusterLight light=ReceiverClusterLights[i];
         uint flags=light.metadata.x,channel=light.metadata.y;
         // Only the screen-space mask path consumes the patched RGBA texture.
         if((flags&(2|16|512))!=2 || channel>=4 || !(ReceiverHeader.z&(1u<<channel)))continue;
-        if(abs(light.radiusData.x-ReceiverLightOffsetRadius.w)>.25 || distance(light.positionWS.xyz,expected)>.5)continue;
-        considerLight(float4(light.positionWS.xyz,light.radiusData.x),light.colorFade.rgb,channel,false,best,output.light,output.colorAndChannel);
+        float3 position=CLUSTER_POSITION(light).xyz;
+        if(abs(light.radiusData.x-ReceiverLightOffsetRadius.w)>.25 || distance(position,expected)>.5)continue;
+        considerLight(float4(position,light.radiusData.x),light.colorFade.rgb,channel,false,best,output.light,output.colorAndChannel);
         return best>0;
     }
     return false;
