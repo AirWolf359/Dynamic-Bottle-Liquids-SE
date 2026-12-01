@@ -6,7 +6,7 @@
 // that eye's half of the double-wide target. The world matrix, camera and
 // point-light positions are per eye, as in Bottle.hlsl. Light positions are
 // [eye*count+i].
-cbuffer ProjectionEye : register(b13) { float4 EyeArea; uint Eye; uint DebugMode; }; // this eye's x, y, width, height
+cbuffer ProjectionEye : register(b13) { float4 EyeArea; uint Eye; }; // this eye's x, y, width, height
 cbuffer NativeGeometry : register(b2) { row_major float3x4 NativeWorldEyes[2] : packoffset(c0); };
 #ifdef PROJECTION_MASK
 // The caster relative to the receiver's origin, the same for both eyes.
@@ -187,14 +187,6 @@ ProjectionVertex VS(uint vertex:SV_VertexID) {
 #ifdef PROJECTION_MASK
     }
 #endif
-#if defined(DBL_PROJECTION_VR)&&!defined(PROJECTION_MASK)
-    // Test builds: with no light chosen, mark the area under the bottle.
-    if(DebugMode&&best<=0){
-        best=1;
-        output.light=float4(0,0,Body.w+4*max(Body.x,Body.z),1e5);
-        output.colorAndChannel=float4(1,1,1,Counts.x>0?-2:-3);
-    }
-#endif
     if(best<=0)return output;
 
     float4 a=ViewProj[0],b=ViewProj[1],c=ViewProj[2],d=ViewProj[3];
@@ -358,25 +350,6 @@ struct ProjectionColor {
     float4 focusedLight : SV_Target0;
     float4 transmission : SV_Target1;
 };
-#if defined(DBL_PROJECTION_VR)&&!defined(PROJECTION_MASK)
-// Test builds (VRCausticDebug.enable): tint each covered pixel by the test that
-// rejected it. 0 no light, 1 depth, 2 normal, 3 light radius, 4 facing away,
-// 5 outside the bottle's cone, 6 tile edge, 7 empty focus or optics (red), 8 distance,
-// 9 hidden by the light's shadow mask (yellow), 10 no light chosen although
-// the light list has lights (blue), 11 an empty light list (light blue).
-ProjectionColor DebugResult(int code){
-    static const float3 tint[12]={float3(.2,.2,.2),float3(.35,0,0),float3(.35,.15,0),float3(.3,.3,0),float3(.2,0,.35),
-                                  float3(0,.3,.3),float3(.35,0,.3),float3(.8,0,0),float3(.35,.35,.35),float3(.7,.7,0),
-                                  float3(0,0,.8),float3(.3,.5,.8)};
-    ProjectionColor result;
-    result.focusedLight=float4(tint[clamp(code,0,11)],0);
-    result.transmission=1;
-    return result;
-}
-#define CAUSTIC_REJECT(code) {if(DebugMode)return DebugResult(code);discard;}
-#else
-#define CAUSTIC_REJECT(code) discard
-#endif
 
 #ifndef PROJECTION_MASK
 float receiverWeight(ProjectionVertex input,int2 pixel,float distanceFromLight,float projectionDistance,float cosine){
@@ -441,10 +414,6 @@ float4 PS(ProjectionVertex input) : SV_Target {
 #else
 ProjectionColor PS(ProjectionVertex input) {
 #endif
-#if defined(DBL_PROJECTION_VR)&&!defined(PROJECTION_MASK)
-    if(DebugMode&&input.light.w<0)return DebugResult(0);
-    if(DebugMode&&input.colorAndChannel.w<-1.5)return DebugResult(input.colorAndChannel.w<-2.5?11:10);
-#endif
     int2 pixel=int2(input.position.xy);
     float depth=ReceiverDepth.Load(int3(pixel,0));
 #ifdef DBL_PROJECTION_VR
@@ -462,12 +431,12 @@ ProjectionColor PS(ProjectionVertex input) {
 #endif
     if(p.w<=0){MASK_REJECT(3);}
 #else
-    if(depth>=Screen.w||abs(CurrentDepth.Load(int3(pixel,0))-depth)>2e-6||p.w<=0)CAUSTIC_REJECT(1);
+    if(depth>=Screen.w||abs(CurrentDepth.Load(int3(pixel,0))-depth)>2e-6||p.w<=0)discard;
 #endif
 #ifndef PROJECTION_MASK
     float3 normal=cross(ddx(receiver),ddy(receiver));
     float normalLength=length(normal);
-    if(normalLength<=1e-8||normalLength>Body.x*Body.x)CAUSTIC_REJECT(2);
+    if(normalLength<=1e-8||normalLength>Body.x*Body.x)discard;
     normal/=normalLength;
     float3 view=toLocal(0)-receiver;
     if(dot(normal,view)<0)normal=-normal;
@@ -480,12 +449,12 @@ ProjectionColor PS(ProjectionVertex input) {
     if(distanceFromLight<=0){MASK_REJECT(4);}
     if(distanceFromLight>=input.light.w){MASK_REJECT(5);}
 #else
-    if(distanceFromLight<=0||distanceFromLight>=input.light.w)CAUSTIC_REJECT(3);
+    if(distanceFromLight<=0||distanceFromLight>=input.light.w)discard;
 #endif
     float3 direction=ray/distanceFromLight;
 #ifndef PROJECTION_MASK
     float cosine=saturate(dot(normal,-direction));
-    if(cosine<=0)CAUSTIC_REJECT(4);
+    if(cosine<=0)discard;
 #endif
 
 #ifdef PROJECTION_MASK
@@ -504,53 +473,44 @@ ProjectionColor PS(ProjectionVertex input) {
     float b=dot(origin,direction);
     float boundSquared=dot(Body.xz,Body.xz);
     float delta=b*b+boundSquared-dot(origin,origin);
-    if(delta<=0)CAUSTIC_REJECT(5);
+    if(delta<=0)discard;
     float reach=sqrt(delta);
     float2 bounds=float2(max(0,-b-reach),-b+reach);
-    if(bounds.y<=bounds.x||bounds.x>=distanceFromLight)CAUSTIC_REJECT(5);
-    if(bounds.y<distanceFromLight-Controls.w)CAUSTIC_REJECT(8);
+    if(bounds.y<=bounds.x||bounds.x>=distanceFromLight)discard;
+    if(bounds.y<distanceFromLight-Controls.w)discard;
     float2 radialStart=light.xy+direction.xy*bounds.x;
     float nearest=clamp(-dot(radialStart,direction.xy)/max(dot(direction.xy,direction.xy),1e-8),
                         0,bounds.y-bounds.x);
     float2 radialNearest=radialStart+direction.xy*nearest;
-    if(dot(radialNearest,radialNearest)>Body.x*Body.x)CAUSTIC_REJECT(5);
+    if(dot(radialNearest,radialNearest)>Body.x*Body.x)discard;
     float4 paths;
     bool cacheHit=TileSize.x>0 && distance(TileLight.xyz,light)<max(.02,Body.x*.005);
     float2 cacheUV=0;
     float outerLength=0;
     if(cacheHit){
         float3 v=float3(dot(direction,TileX.xyz),dot(direction,TileY.xyz),dot(direction,TileZ.xyz));
-        if(v.z<=-.99)CAUSTIC_REJECT(6);
+        if(v.z<=-.99)discard;
         float2 uv=(v.xy/(1+v.z)-TileRect.xy)*TileRect.zw;
         cacheUV=uv;
-        if(any(uv<0)||any(uv>1))CAUSTIC_REJECT(6);
+        if(any(uv<0)||any(uv>1))discard;
         const float mip=1;
         // For an additive caustic the focus tile already includes extinction.
         // Empty focus pixels need neither the optical tile nor the live shadow mask.
         [branch]if(Controls.y==0){
             float3 focus=CausticTile.SampleLevel(TileFilter,uv,0).rgb;
-            if(!any(focus>0))CAUSTIC_REJECT(7);
+            if(!any(focus>0))discard;
             float4 optical=OpticalTile.SampleLevel(TileFilter,uv,1);
-            if(optical.w<=0||optical.x+optical.y<=0)CAUSTIC_REJECT(7);
+            if(optical.w<=0||optical.x+optical.y<=0)discard;
             float gap=distanceFromLight-optical.z/optical.w;
-            if(gap<=.1||gap>Controls.w)CAUSTIC_REJECT(8);
+            if(gap<=.1||gap>Controls.w)discard;
             float weight=receiverWeight(input,pixel,distanceFromLight,gap,cosine);
-#if defined(DBL_PROJECTION_VR)&&!defined(PROJECTION_MASK)
-            if(DebugMode){
-                // Passing pixel: red = how much the light's shadow mask hides it,
-                // green = the other factors (distance falloff, facing, fade).
-                float visibility=input.colorAndChannel.w>=0?ReceiverShadow.Load(int3(pixel,0))[(int)input.colorAndChannel.w]:1;
-                float geometry=visibility>1e-4?weight/visibility/max(saturate(dot(input.colorAndChannel.rgb,float3(.2126,.7152,.0722))),1e-4):0;
-                ProjectionColor passed;passed.focusedLight=float4(.8*(1-saturate(visibility)),.8*saturate(geometry),0,0);passed.transmission=1;return passed;
-            }
-#endif
             ProjectionColor result;
             result.focusedLight=float4(focus*Controls.z*weight*min(input.colorAndChannel.rgb,2)*.42,0);
             result.transmission=1;
             return result;
         }
         paths=OpticalTile.SampleLevel(TileFilter,uv,mip);
-        if(paths.w<=0)CAUSTIC_REJECT(7);
+        if(paths.w<=0)discard;
         // Distances are coverage weighted so clear border texels cannot pull
         // the exit forward and shadow geometry in front of the bottle.
         paths.xyz/=paths.w;
@@ -560,8 +520,8 @@ ProjectionColor PS(ProjectionVertex input) {
     float glassLength=paths.x,liquidLength=paths.y,lastExit=paths.z;
     if(cacheHit)outerLength=glassLength+liquidLength;
     float projectionDistance=distanceFromLight-lastExit;
-    if(outerLength<=0||projectionDistance<=.1)CAUSTIC_REJECT(7);
-    if(projectionDistance>Controls.w)CAUSTIC_REJECT(8);
+    if(outerLength<=0||projectionDistance<=.1)discard;
+    if(projectionDistance>Controls.w)discard;
 
     float3 opticalDepth=glassLength*Controls.x+liquidLength*Absorption.rgb;
     float3 transmission=exp(-opticalDepth);

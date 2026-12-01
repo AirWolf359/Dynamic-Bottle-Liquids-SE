@@ -44,10 +44,6 @@ struct BottleProjection {
     }
     size_t ShadowCount(uint64_t frame) const { return maskFrame==frame?maskCount:0; }
     size_t CausticCount(uint64_t frame) const { return submittedFrame==frame?submittedCount:0; }
-    V4 SubmittedLighting() const { return values.lighting; }
-    bool Submitted(const RE::BSGeometry* body,uint64_t frame) const {
-        return submittedFrame==frame&&std::find(submitted.begin(),submitted.begin()+submittedCount,body)!=submitted.begin()+submittedCount;
-    }
     std::string_view Status(uint64_t frame) const {
         if(Count(frame))return "Projection drawn on the world scene";
         if(attemptedFrame==frame)return waiting;
@@ -82,8 +78,6 @@ struct BottleProjection {
         if constexpr(vrStereo){
             bufferDesc.ByteWidth=sizeof(EyeConstants);
             check(device->CreateBuffer(&bufferDesc,nullptr,&eyeConstants));
-            causticDebug=std::filesystem::exists(directory/"VRCausticDebug.enable");
-            if(causticDebug)SKSE::log::info("[DBL-VR-caustic] Debug tint enabled (VRCausticDebug.enable)");
         }
         D3D11_BLEND_DESC blendDesc{};
         auto& color=blendDesc.RenderTarget[0];
@@ -325,64 +319,11 @@ struct BottleProjection {
         donorLights=useReceiver?receiverLights:(reflection?*reflection:NativeConstantSlice{});
         localDonor=useReceiver?receiverWorld:NativeConstantSlice{};
         values=data;
-#ifdef DBL_SKYRIM_VR
-        if(!replacementLights)ReportVRNativeCausticLights(ctx,device.Get(),body);
-#endif
         Submit(ctx,target.Get(),false,body,frame);
         submitted[submittedCount++]=body;
     }
 
 #ifdef DBL_SKYRIM_VR
-    // Test build: the caustic vertex shader's light score (considerLight) for a
-    // light local to the bottle, or the reason it is rejected.
-    static std::string CausticScore(const float* p,float radius,const float* c,const V4& body){
-        const float dz=p[2]-body.w,d=std::sqrt(p[0]*p[0]+p[1]*p[1]+dz*dz);
-        if(!(radius>0))return "rejected: no radius";
-        if(d>=radius)return std::format("rejected: bottle outside radius (distance {:.1f})",d);
-        if(d<=std::max(body.x,body.y)*.6f)return "rejected: light inside the bottle";
-        const float lum=std::max(c[0],0.f)*.2126f+std::max(c[1],0.f)*.7152f+std::max(c[2],0.f)*.0722f;
-        return std::format("score {:.3f} (distance {:.1f})",lum*(1-std::clamp((d/radius)*(d/radius),0.f,1.f)),d);
-    }
-    // Test build: once, with the native light arrays (no Light Limit Fix), read
-    // the world matrix and lights back and log each light as the caustic sees it.
-    void ReportVRNativeCausticLights(ID3D11DeviceContext* ctx,ID3D11Device* device,const RE::BSGeometry* body){
-        static bool reported=false;
-        if(reported||!lights.buffer)return;
-        reported=true;
-        auto readBack=[&](const NativeConstantSlice& slice,UINT registers,std::vector<V4>& out){
-            if(!slice.Contains(registers))return false;
-            D3D11_BUFFER_DESC desc{};desc.ByteWidth=registers*16;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-            ComPtr<ID3D11Buffer> staging;
-            if(FAILED(device->CreateBuffer(&desc,nullptr,&staging)))return false;
-            const D3D11_BOX box{slice.first*16,0,0,(slice.first+registers)*16,1,1};
-            ctx->CopySubresourceRegion(staging.Get(),0,0,0,0,slice.buffer.Get(),0,&box);
-            D3D11_MAPPED_SUBRESOURCE mapped{};
-            if(FAILED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped)))return false;
-            out.assign(static_cast<const V4*>(mapped.pData),static_cast<const V4*>(mapped.pData)+registers);
-            ctx->Unmap(staging.Get(),0);
-            return true;
-        };
-        std::vector<V4> w,l;
-        if(!readBack(world,worldRegisters,w)||!readBack(lights,lightRegisters,l))return;
-        const int count=std::clamp(int(l[48].x),0,7);
-        SKSE::log::info("[DBL-VR-caustic] Native lights of {}: {} lights, {} shadowed, body local={}",body->name.c_str(),count,int(l[48].y),values.lighting.x>0);
-        const V4* r=w.data();
-        const float s2=std::max(r[0].x*r[0].x+r[0].y*r[0].y+r[0].z*r[0].z,1e-8f),scale=std::sqrt(s2);
-        for(int i=0;i<count;++i){
-            const V4 p=l[27+i],c=l[41+i];
-            float local[3];
-            if(values.lighting.x>0){local[0]=p.x;local[1]=p.y;local[2]=p.z;}
-            else{
-                const float dx=p.x-r[0].w,dy=p.y-r[1].w,dz=p.z-r[2].w;
-                for(int j=0;j<3;++j)local[j]=(dx*(&r[0].x)[j]+dy*(&r[1].x)[j]+dz*(&r[2].x)[j])/s2;
-            }
-            const float radius=values.lighting.x>0?p.w:p.w/scale;
-            const float color[3]{c.x,c.y,c.z};
-            const int channel=i<4&&i<int(l[48].y)?int((&l[14].x)[i]):-1;
-            SKSE::log::info("[DBL-VR-caustic]   native light {} local=[{:.1f} {:.1f} {:.1f}] radius={:.1f} color=[{:.2f} {:.2f} {:.2f}] channel={}: {}",
-                i,local[0],local[1],local[2],radius,c.x,c.y,c.z,channel,CausticScore(local,radius,color,values.body));
-        }
-    }
     // Skyrim VR: with Light Limit Fix the per-object light arrays are empty.
     // Build the caustic's light constants from the bottle's scene lights, in
     // the native VR layout, with positions local to the bottle (the same for
@@ -574,7 +515,7 @@ private:
                     ctx->PSSetConstantBuffers(13,1,&eyeBlock);
                     const float width=values.screen.x*.5f;
                     for(UINT eye=0;eye<2;++eye){
-                        const EyeConstants data{{width*float(eye),0,width,values.screen.y},eye,{causticDebug&&!writingMask&&owner==debugBody?1u:0u,0,0}};
+                        const EyeConstants data{{width*float(eye),0,width,values.screen.y},eye,{}};
                         ctx->UpdateSubresource(eyeBlock,0,nullptr,&data,0,0);
                         const D3D11_VIEWPORT half{width*float(eye),0,width,values.screen.y,values.screen.z,values.screen.w};
                         ctx->RSSetViewports(1,&half);
@@ -603,10 +544,6 @@ private:
     ComPtr<ID3D11Texture2D> snapshot,currentDepthTexture,maskSource;
     ComPtr<ID3D11ShaderResourceView> snapshotView,currentDepth,shadow,receiverDepth;
     OpticalBuffers::Target privateMask;
-    bool causticDebug=false;
-public:
-    const RE::BSGeometry* debugBody{};  // test builds: the only bottle the caustic tint marks
-private:
     struct CasterBatch {
         std::array<Caster,maxPerFrame> entries;
         uint64_t frame=~0ull;
