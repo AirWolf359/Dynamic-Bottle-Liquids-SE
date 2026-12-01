@@ -528,8 +528,11 @@ ProjectionColor PS(ProjectionVertex input) {
             float weight=receiverWeight(input,pixel,distanceFromLight,gap,cosine);
 #if defined(DBL_PROJECTION_VR)&&!defined(PROJECTION_MASK)
             if(DebugMode){
-                if(input.colorAndChannel.w>=0&&ReceiverShadow.Load(int3(pixel,0))[(int)input.colorAndChannel.w]<=.01)return DebugResult(9);
-                ProjectionColor passed;passed.focusedLight=float4(0,.25+.6*saturate(weight),0,0);passed.transmission=1;return passed;
+                // Passing pixel: red = how much the light's shadow mask hides it,
+                // green = the other factors (distance falloff, facing, fade).
+                float visibility=input.colorAndChannel.w>=0?ReceiverShadow.Load(int3(pixel,0))[(int)input.colorAndChannel.w]:1;
+                float geometry=visibility>1e-4?weight/visibility/max(saturate(dot(input.colorAndChannel.rgb,float3(.2126,.7152,.0722))),1e-4):0;
+                ProjectionColor passed;passed.focusedLight=float4(.8*(1-saturate(visibility)),.8*saturate(geometry),0,0);passed.transmission=1;return passed;
             }
 #endif
             ProjectionColor result;
