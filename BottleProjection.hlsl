@@ -412,14 +412,6 @@ ProjectionColor PS(ProjectionVertex input) {
     float3 receiver=toLocal(p.xyz/max(p.w,1e-8));
 #ifdef PROJECTION_MASK
     if(depth>=Screen.w){MASK_REJECT(1);}
-#if defined(DBL_PROJECTION_VR)&&!defined(MASK_FRAGMENT_AUDIT)
-    // Test builds only (VRReceiverDebug.enable): halve the light's channel over
-    // the whole rectangle, to show where each eye's mask lands.
-    if(Lighting.x>1){
-        int debugChannel=(int)input.colorAndChannel.w;
-        if(debugChannel>=0&&debugChannel<4)return 1-.5*(float4)(int4(0,1,2,3)==debugChannel);
-    }
-#endif
 #ifdef MASK_FRAGMENT_AUDIT
     if(abs(CurrentDepth.Load(int3(pixel,0))-depth)>2e-6){MASK_REJECT(2);}
 #endif

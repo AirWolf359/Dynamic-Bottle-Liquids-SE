@@ -41,6 +41,8 @@ You need Skyrim VR 1.4.15, SKSEVR and the VR Address Library for SKSE Plugins.
    - `SKSE/Plugins/SkyrimBottlePrototype/TmdShellOpticsVR.cso`
    - `SKSE/Plugins/SkyrimBottlePrototype/BottleProjectionVSVR.cso`
    - `SKSE/Plugins/SkyrimBottlePrototype/BottleProjectionPSVR.cso`
+   - `SKSE/Plugins/SkyrimBottlePrototype/BottleShadowMaskVSVR.cso`
+   - `SKSE/Plugins/SkyrimBottlePrototype/BottleShadowMaskPSVR.cso`
 
 The VR DLL loads only in Skyrim VR, and the Nexus SE/AE DLL doesn't load in VR. The log is written to `Documents/My Games/Skyrim VR/SKSE/Dynamic Bottle Liquids SE.log`.
 
@@ -51,7 +53,7 @@ The VR DLL loads only in Skyrim VR, and the Nexus SE/AE DLL doesn't load in VR. 
 - Late optical composition and the forward path haven't been ported to stereo yet, so every bottle is drawn directly. Scenes with many bottles may cost more than in SE or AE.
 - Fully opaque bottles cast their shadow into point-light shadow maps, as in SE and AE.
 - Caustics are drawn in each eye. Community Shaders' Light Limit Fix moves point lights out of the per-object light list that caustics read, so with it enabled, bottles cast no caustics.
-- The projected shadows of see-through bottles assume a single view and are off in VR for now.
+- See-through bottles cast tinted shadows from shadow-casting point lights, in each eye. With Light Limit Fix enabled, these shadows are skipped: like upstream, DBL only reads Community Shaders 1.9.1's light list, and Community Shaders Expanded's VR list uses another layout.
 - The compact performance overlay only shows while the SKSE menu is open. In SE and AE it stays on screen.
 
 How the liquid looks depends on the bottle replacer's compatibility patch, as it does in SE and AE. For example, the Skyking Potent Potables patch deliberately draws opaque, textured liquid.

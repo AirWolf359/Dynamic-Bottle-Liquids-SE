@@ -1022,17 +1022,17 @@ struct BottleReceiverMaskBinding {
                 point=ProjectionReceiverLight(*pass);
                 if(!point)return;
                 candidates=FindProjectionReceiverCandidates(*point);
-                if(!candidates->count){BottleProjection::ReportReceiver("Light found, but no caster within its radius");return;}
+                if(!candidates->count)return;
             }
 #ifdef DBL_SKYRIM_VR
             // NativeSunShadow attaches the frame's mask to VR draws whose t14 is
             // empty. A receiver gets the modified mask only where the engine bound one.
             ComPtr<ID3D11ShaderResourceView> engineMask;
             ctx->PSGetShaderResources(14,1,&engineMask);
-            if(!engineMask){BottleProjection::ReportReceiver("Receiver skipped: the engine bound no shadow mask at t14");return;}
+            if(!engineMask||BottleProjection::UnreadableLightList(ctx))return;
 #endif
             auto mask=validateMask();
-            if(!mask){BottleProjection::ReportReceiver("Receiver skipped: t14 isn't the frame's shadow mask");return;}
+            if(!mask)return;
             ComPtr<ID3D11BlendState> blend;
             ctx->OMGetBlendState(&blend,nullptr,nullptr);
             if(blend){
@@ -1047,7 +1047,13 @@ struct BottleReceiverMaskBinding {
             }
             original=std::move(mask);
             context->PSSetShaderResources(14,1,&modified);
-            if constexpr(vrStereo)BottleProjection::ReportReceiver(std::format("Modified mask bound, first on {}",pass->geometry?pass->geometry->name.c_str():"?"));
+#ifdef DBL_SKYRIM_VR
+            static bool reportedBound=false;
+            if(!reportedBound){
+                reportedBound=true;
+                SKSE::log::info("[DBL-VR-receiver] See-through bottle shadow applied, first on {}",pass->geometry?pass->geometry->name.c_str():"?");
+            }
+#endif
         }catch(const std::exception& e){
             static bool reported=false;
             if(!reported){
