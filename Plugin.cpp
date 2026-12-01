@@ -1114,12 +1114,17 @@ std::optional<NativeConstantSlice> LightLimitFixCausticLights(ID3D11DeviceContex
     auto slice=bottleProjection.LocalLightConstants(ctx,lights.data(),count,shadowed);
     if(!slice)return std::nullopt;
     data.lighting.x=1;
-    static bool reported=false;
-    if(!reported){
-        reported=true;
-        const auto& l=lights[0];
-        SKSE::log::info("[DBL-VR-caustic] Light Limit Fix: caustic lights built from the scene lights of {}: {} lights, {} shadowed; first local=[{:.1f} {:.1f} {:.1f}] radius={:.1f} color=[{:.2f} {:.2f} {:.2f}] channel={}",
-            g.name.c_str(),count,shadowed,l.position[0],l.position[1],l.position[2],l.radius,l.color[0],l.color[1],l.color[2],l.channel);
+    // Test build: log the first two bottles' light sets as the caustic scores them.
+    static int reported=0;
+    if(reported<2){
+        ++reported;
+        SKSE::log::info("[DBL-VR-caustic] Light Limit Fix: caustic lights built from the scene lights of {}: {} lights, {} shadowed",g.name.c_str(),count,shadowed);
+        for(UINT i=0;i<count;++i){
+            const auto& l=lights[i];
+            SKSE::log::info("[DBL-VR-caustic]   built light {} local=[{:.1f} {:.1f} {:.1f}] radius={:.1f} color=[{:.2f} {:.2f} {:.2f}] channel={}: {}",
+                i,l.position[0],l.position[1],l.position[2],l.radius,l.color[0],l.color[1],l.color[2],l.channel,
+                BottleProjection::CausticScore(l.position,l.radius,l.color,data.body));
+        }
     }
     return slice;
 }
