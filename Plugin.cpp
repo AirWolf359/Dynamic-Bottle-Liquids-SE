@@ -931,12 +931,63 @@ const RE::BSLight* SingleProjectionPointLight(const RE::BSRenderPass& pass){
     return point;
 }
 
+#ifdef DBL_SKYRIM_VR
+// The see-through shadow covers one light a frame. Taking whichever light the
+// first receiver lists let a dim room-wide light replace the hearth, so the
+// hearth's glass shadow fell back to the game's own. Prefer the shadowed light
+// that lights the bottles most, chosen from the previous frame's bottle draws.
+struct PreferredReceiverLight {
+    uint64_t noteFrame=~0ull,lastFrame=~0ull;
+    const RE::BSLight* light{};const RE::BSLight* lastLight{};
+    float score{},lastScore{};
+    const RE::BSLight* reported{};
+    int lines{};
+    void Note(const RE::BSGeometry& g,uint64_t now){
+        if(!active||!active->sceneLights||active->numLights<2)return;
+        if(noteFrame!=now){
+            lastFrame=noteFrame;lastLight=light;lastScore=score;
+            noteFrame=now;light=nullptr;score=0;
+            if(lastLight!=reported&&lines<100){
+                reported=lastLight;++lines;
+                if(lastLight&&lastLight->light){
+                    const auto& p=lastLight->light->world.translate;
+                    SKSE::log::info("[DBL-VR-receiver] Preferred shadow light: [{:.0f} {:.0f} {:.0f}] radius {:.0f} score {:.3f}",
+                        p.x,p.y,p.z,lastLight->light->GetLightRuntimeData().radius.x,lastScore);
+                }else SKSE::log::info("[DBL-VR-receiver] Preferred shadow light: none");
+            }
+        }
+        const UINT shadowCount=std::min<UINT>(static_cast<uint8_t>(active->unk20),active->numLights-1u);
+        for(UINT i=1;i<=shadowCount;++i){
+            const auto* candidate=active->sceneLights[i];
+            if(!candidate||!candidate->pointLight||!candidate->light)continue;
+            const auto& runtime=candidate->light->GetLightRuntimeData();
+            const float radius=runtime.radius.x;
+            if(!(radius>0)||!std::isfinite(radius))continue;
+            const float distance=(candidate->light->world.translate-g.world.translate).Length();
+            if(!(distance<radius))continue;
+            const float brightness=(.2126f*runtime.diffuse.red+.7152f*runtime.diffuse.green+.0722f*runtime.diffuse.blue)*
+                                   runtime.fade*candidate->lodDimmer;
+            const float q=distance/radius;
+            const float value=brightness*(1-q*q);
+            if(value>score){score=value;light=candidate;}
+        }
+    }
+    const RE::BSLight* For(uint64_t now) const {
+        if(noteFrame+1==now)return light;
+        if(noteFrame==now&&lastFrame+1==now)return lastLight;
+        return nullptr;
+    }
+} preferredReceiver;
+#endif
 const RE::BSLight* ProjectionReceiverLight(const RE::BSRenderPass& pass){
     // Binding an existing mask only requires membership in this receiver's light list.
     // Bootstrap it on the same receivers when the fireplace is already identified.
     const auto onPass=[&](const RE::BSLight* light){
         return light&&std::find(pass.sceneLights,pass.sceneLights+pass.numLights,light)!=pass.sceneLights+pass.numLights;
     };
+#ifdef DBL_SKYRIM_VR
+    if(const auto* preferred=preferredReceiver.For(frame))return onPass(preferred)?preferred:nullptr;
+#endif
     if(const auto* recent=bottleProjection.RecentReceiverLight(frame);onPass(recent)&&recent->pointLight&&recent->light)return recent;
     if(bottleProjection.HasReceiverLight(frame))return nullptr;
     const RE::BSLight* casterLight=nullptr;
@@ -1158,6 +1209,9 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
     }else data.controls.z=0;
     if(extinction<=0&&glassOpacity<=0&&data.controls.z<=0)return;
     bottleProjection.RememberCaster(g,frame,data,point);
+#ifdef DBL_SKYRIM_VR
+    preferredReceiver.Note(*g,frame);
+#endif
 #ifdef DBL_DEVELOPMENT
     TraceMedieval(g,"caster-registered");
     TraceJessica(g,"caster-registered");
