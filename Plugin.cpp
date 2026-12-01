@@ -1070,6 +1070,60 @@ struct BottleReceiverMaskBinding {
     }
 };
 
+#ifdef DBL_SKYRIM_VR
+// Skyrim VR with Light Limit Fix (its light list bound at t35): the native light
+// constants the caustic reads are empty, but the bottle's pass still lists its
+// scene lights. Scene light 0 is the sun or ambient; the first numShadowLights
+// point lights after it cast shadows. The shadow mask channel is the VR
+// BSShadowLight's maskIndex (0x580; 0x520 in SE).
+std::optional<NativeConstantSlice> LightLimitFixCausticLights(ID3D11DeviceContext* ctx,const RE::BSGeometry& g,BottleProjection::Constants& data){
+    ComPtr<ID3D11ShaderResourceView> cluster;
+    ctx->PSGetShaderResources(35,1,&cluster);
+    if(!cluster||!active||!active->sceneLights||active->numLights<2)return std::nullopt;
+    const auto& pose=g.world;
+    const float scale=std::abs(pose.scale);
+    if(!(scale>0))return std::nullopt;
+    const UINT shadowCount=std::min<UINT>(static_cast<uint8_t>(active->unk20),active->numLights-1u);
+    std::array<BottleProjection::LocalLight,7> lights{};
+    UINT count=0,shadowed=0;
+    for(UINT i=1;i<active->numLights&&count<lights.size();++i){
+        const auto* light=active->sceneLights[i];
+        if(!light||!light->pointLight||!light->light)continue;
+        const auto& node=*light->light;
+        const auto& runtime=node.GetLightRuntimeData();
+        const float radius=runtime.radius.x;
+        if(!(radius>0)||!std::isfinite(radius))continue;
+        int channel=-1;
+        if(i<=shadowCount){
+            const auto mask=*reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(light)+0x580);
+            if(mask<4)channel=int(mask);
+        }
+        // Shadowed lights come first in the native arrays; keep that order.
+        if(channel>=0&&count!=shadowed)continue;
+        const auto offset=node.world.translate-pose.translate;
+        const auto& m=pose.rotate.entry;
+        auto& out=lights[count++];
+        for(int k=0;k<3;++k)out.position[k]=(m[0][k]*offset.x+m[1][k]*offset.y+m[2][k]*offset.z)/scale;
+        out.radius=radius/scale;
+        const float fade=runtime.fade*light->lodDimmer;
+        out.color[0]=runtime.diffuse.red*fade;out.color[1]=runtime.diffuse.green*fade;out.color[2]=runtime.diffuse.blue*fade;
+        out.channel=channel;
+        if(channel>=0)++shadowed;
+    }
+    if(!count)return std::nullopt;
+    auto slice=bottleProjection.LocalLightConstants(ctx,lights.data(),count,shadowed);
+    if(!slice)return std::nullopt;
+    data.lighting.x=1;
+    static bool reported=false;
+    if(!reported){
+        reported=true;
+        const auto& l=lights[0];
+        SKSE::log::info("[DBL-VR-caustic] Light Limit Fix: caustic lights built from the scene lights of {}: {} lights, {} shadowed; first local=[{:.1f} {:.1f} {:.1f}] radius={:.1f} color=[{:.2f} {:.2f} {:.2f}] channel={}",
+            g.name.c_str(),count,shadowed,l.position[0],l.position[1],l.position[2],l.radius,l.color[0],l.color[1],l.color[2],l.channel);
+    }
+    return slice;
+}
+#endif
 void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,const Profile& profile,
                              const GPU& gpu,const NativeConstantSlice* reflection,bool reflectionShadowed,
                              const RE::BSLight* point,SceneSnapshot* freshCapture){
@@ -1151,7 +1205,13 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
 #endif
         // Nearby targets are fixed for the frame.
         const bool multiple=bool(nearbyProjections[1].body);
+#ifdef DBL_SKYRIM_VR
+        const auto llfLights=renderer?LightLimitFixCausticLights(ctx,*g,data):std::nullopt;
+        bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight,
+                                 llfLights?&*llfLights:nullptr);
+#else
         bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight);
+#endif
     }catch(const std::exception& e){
         static bool reported=false;
         if(!reported){
