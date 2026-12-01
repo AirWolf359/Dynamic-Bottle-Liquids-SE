@@ -18,6 +18,40 @@ ComPtr<ID3D11Buffer> tileBuffer;
 struct AtlasSize { const RE::BSGeometry* owner{}; const RE::BSLight* light{}; UINT w{},h{}; uint64_t seen{}; };
 std::array<AtlasSize,maxPerFrame> atlasSizes{};
 uint64_t tileBuilds{},tileHits{};
+#ifdef DBL_SKYRIM_VR
+// Every light's shadow map is one half of the same atlas slice, so one observed size
+// serves every bottle, including bottles that came near after the map last redrew.
+UINT sharedAtlasW{},sharedAtlasH{};
+bool HasSharedAtlas() const { return sharedAtlasW&&sharedAtlasH; }
+void ObserveSharedAtlas(ID3D11DeviceContext* ctx){
+    ComPtr<ID3D11DepthStencilView> ds;
+    D3D11_VIEWPORT vp{};
+    if(!dbl::GetNativePointShadowAtlas(ctx,ds,vp))return;
+    sharedAtlasW=UINT(vp.Width);sharedAtlasH=UINT(vp.Height);
+    SKSE::log::info("[DBL-VR-soft] Point-light shadow atlas observed: {}x{} per light",sharedAtlasW,sharedAtlasH);
+}
+// Test build: why the glass shadow used the sharp path instead of a tile.
+enum class TileMiss { Sampler,FullShape,NoReceiverLight,NoAtlas,Scale,TooClose,TooLarge,Count };
+std::array<uint64_t,size_t(TileMiss::Count)> tileMisses{};
+uint64_t tileShared{},tileOwn{};
+Tile* MissTile(TileMiss reason,bool half){
+    if(half)return nullptr;
+    static constexpr const char* names[]{"no tile sampler","full-shape profile","no receiver light","no atlas size","bad scale","light too close","tile too large"};
+    if(!tileMisses[size_t(reason)]++)SKSE::log::info("[DBL-VR-soft] First sharp shadow: {}",names[size_t(reason)]);
+    return nullptr;
+}
+void ReportTiles(){
+    static uint64_t last=0;
+    uint64_t total=tileShared+tileOwn;for(auto n:tileMisses)total+=n;
+    if(total<last+3000)return;
+    last=total;
+    SKSE::log::info("[DBL-VR-soft] shadow tiles: own_atlas={} shared_atlas={} sharp: no_receiver_light={} no_atlas={} too_close={} too_large={} other={}",
+        tileOwn,tileShared,tileMisses[2],tileMisses[3],tileMisses[5],tileMisses[6],tileMisses[0]+tileMisses[1]+tileMisses[4]);
+}
+#define DBL_TILE_MISS(reason) return MissTile(TileMiss::reason,half)
+#else
+#define DBL_TILE_MISS(reason) return nullptr
+#endif
 
 void InitTiles(ID3D11Device* dev,const std::filesystem::path& dir){
     ComPtr<ID3DBlob> code;
@@ -42,15 +76,28 @@ void ObserveAtlas(ID3D11DeviceContext* ctx,const RE::BSGeometry* owner,const RE:
     ComPtr<ID3D11DepthStencilView> ds;
     D3D11_VIEWPORT vp{};
     if(dbl::GetNativePointShadowAtlas(ctx,ds,vp))*found={owner,point,UINT(vp.Width),UINT(vp.Height),frame};
+#ifdef DBL_SKYRIM_VR
+    if(!HasSharedAtlas())ObserveSharedAtlas(ctx);
+#endif
 }
 Tile* SelectTile(ID3D11DeviceContext* ctx,const RE::BSGeometry* owner,uint64_t frame,bool half){
-    if(!tileSampler||values.shape.w>0||!HasReceiverLight(frame))return nullptr;
+#ifdef DBL_SKYRIM_VR
+    if(!half)ReportTiles();
+#endif
+    if(!tileSampler)DBL_TILE_MISS(Sampler);
+    if(values.shape.w>0)DBL_TILE_MISS(FullShape);
+    if(!HasReceiverLight(frame))DBL_TILE_MISS(NoReceiverLight);
     const auto atlas=std::find_if(atlasSizes.begin(),atlasSizes.end(),[&](const auto& a){
         return a.owner==owner&&(!a.light||a.light==receiverLight);
     });
-    if(atlas==atlasSizes.end())return nullptr;
+    UINT atlasW=0,atlasH=0;
+    if(atlas!=atlasSizes.end()){atlasW=atlas->w;atlasH=atlas->h;}
+#ifdef DBL_SKYRIM_VR
+    else if(HasSharedAtlas()){atlasW=sharedAtlasW;atlasH=sharedAtlasH;}
+#endif
+    if(!atlasW||!atlasH)DBL_TILE_MISS(NoAtlas);
     const auto& pose=owner->world;
-    if(!(pose.scale>0))return nullptr;
+    if(!(pose.scale>0))DBL_TILE_MISS(Scale);
     const auto offset=(receiverOrigin-pose.translate)*(1.f/pose.scale);
     const auto& m=pose.rotate.entry;
     TileView v{};
@@ -59,7 +106,7 @@ Tile* SelectTile(ID3D11DeviceContext* ctx,const RE::BSGeometry* owner,uint64_t f
              m[0][2]*offset.x+m[1][2]*offset.y+m[2][2]*offset.z,0};
     const RE::NiPoint3 delta{-v.light.x,-v.light.y,values.body.w-v.light.z};
     const float d=delta.Length(),radius=std::hypot(values.body.x,values.body.z);
-    if(!(d>radius*1.1f))return nullptr;
+    if(!(d>radius*1.1f))DBL_TILE_MISS(TooClose);
     const auto worldDir=pose.rotate*(delta*(1.f/d));
     const float sign=worldDir.x>=0?1.f:-1.f;
     v.x={m[2][0],m[2][1],m[2][2],0};v.y={m[1][0],m[1][1],m[1][2],0};
@@ -67,11 +114,14 @@ Tile* SelectTile(ID3D11DeviceContext* ctx,const RE::BSGeometry* owner,uint64_t f
     // The cone enclosing a sphere projects to a circle in a stereographic chart.
     const float sine=radius/d,denom=std::abs(worldDir.x)+std::sqrt(1-sine*sine);
     const float extent=sine/denom;
-    const float stepX=2.f/atlas->w,stepY=2.f/atlas->h;
+    const float stepX=2.f/atlasW,stepY=2.f/atlasH;
     const float x0=std::floor((worldDir.z/denom-extent)/stepX)-2;
     const float y0=std::floor((worldDir.y/denom-extent)/stepY)-2;
     const auto width=UINT(std::ceil(extent/stepX)+3)*2,height=UINT(std::ceil(extent/stepY)+3)*2;
-    if(width>1024||height>1024)return nullptr;
+    if(width>1024||height>1024)DBL_TILE_MISS(TooLarge);
+#ifdef DBL_SKYRIM_VR
+    if(!half)++(atlas!=atlasSizes.end()?tileOwn:tileShared);
+#endif
     v.rect={x0*stepX,y0*stepY,1/(width*stepX),1/(height*stepY)};
     v.size={float(width),float(height),0,0};
     auto slot=std::find_if(tiles.begin(),tiles.end(),[&](const Tile& t){return t.owner==owner;});

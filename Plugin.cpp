@@ -891,6 +891,10 @@ void ReportVRNativeShadow(ID3D11DeviceContext* ctx,const RE::BSGeometry& body,co
 
 void DrawNativeOpaqueShadow(ID3D11DeviceContext* ctx,UINT count,UINT start,INT base){
     if(!utilityPass||!distanceTuning.renderer||!nearbyProjections.front().body)return;
+#ifdef DBL_SKYRIM_VR
+    // The atlas size is the same for every light; learn it from any shadow draw near a bottle.
+    if(!bottleProjection.HasSharedAtlas())bottleProjection.ObserveSharedAtlas(ctx);
+#endif
     const auto& fitting=*utilityPass->geometry;
     if(!fitting.parent)return;
     for(const auto& candidate:nearbyProjections){
