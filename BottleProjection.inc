@@ -44,6 +44,10 @@ struct BottleProjection {
     }
     size_t ShadowCount(uint64_t frame) const { return maskFrame==frame?maskCount:0; }
     size_t CausticCount(uint64_t frame) const { return submittedFrame==frame?submittedCount:0; }
+    V4 SubmittedLighting() const { return values.lighting; }
+    bool Submitted(const RE::BSGeometry* body,uint64_t frame) const {
+        return submittedFrame==frame&&std::find(submitted.begin(),submitted.begin()+submittedCount,body)!=submitted.begin()+submittedCount;
+    }
     std::string_view Status(uint64_t frame) const {
         if(Count(frame))return "Projection drawn on the world scene";
         if(attemptedFrame==frame)return waiting;

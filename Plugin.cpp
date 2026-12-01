@@ -1128,9 +1128,31 @@ std::optional<NativeConstantSlice> LightLimitFixCausticLights(ID3D11DeviceContex
     return slice;
 }
 #endif
+#ifdef DBL_SKYRIM_VR
+// Test build: how far the nearest bottle's caustic gets, logged when it changes.
+struct NearestCausticTrace {
+    const RE::BSGeometry* body{};
+    std::string stage="start";
+    bool useReceiver{},mayHaveLight{},llf{};
+    float lighting[4]{};
+    ~NearestCausticTrace(){
+        if(!body||body!=nearbyProjections[0].body.get())return;
+        static std::string last;
+        static int lines=0;
+        auto text=fmt::format("{} {}: receiver={} may_have_light={} llf_lights={} lighting=[{} {} {} {}]",
+            body->name.c_str(),stage,useReceiver,mayHaveLight,llf,lighting[0],lighting[1],lighting[2],lighting[3]);
+        if(text==last||lines>=60)return;
+        last=text;++lines;
+        SKSE::log::info("[DBL-VR-caustic] nearest {}",text);
+    }
+};
+#endif
 void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,const Profile& profile,
                              const GPU& gpu,const NativeConstantSlice* reflection,bool reflectionShadowed,
                              const RE::BSLight* point,SceneSnapshot* freshCapture){
+#ifdef DBL_SKYRIM_VR
+    NearestCausticTrace trace;trace.body=g;
+#endif
     if(!ProjectionTargets(g)||gpu.bounds.w<2)return;
     // Use the full cavity profile for the shadow, including the shoulder and
     // neck. Its wide section only determines where to focus the caustic.
@@ -1168,6 +1190,9 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
         data.controls.w=std::min(data.controls.w,32.f/scale);
         data.absorption.w=std::min(data.controls.w,8.f/scale);
     }else data.controls.z=0;
+#ifdef DBL_SKYRIM_VR
+    trace.stage="stopped: nothing to project";
+#endif
     if(extinction<=0&&glassOpacity<=0&&data.controls.z<=0)return;
     bottleProjection.RememberCaster(g,frame,data,point);
 #ifdef DBL_DEVELOPMENT
@@ -1179,6 +1204,9 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
         loggedCaster=true;
         SKSE::log::info("[DBL-shadow-caster] registered {} on main scene",g->name.c_str());
     }
+#ifdef DBL_SKYRIM_VR
+    trace.stage="stopped: no caustic strength";
+#endif
     if(data.controls.z<=0)return;
 #ifdef DBL_SKYRIM_VR
     // Test build: VRCausticBoost.enable makes the caustic 25 times brighter.
@@ -1223,6 +1251,11 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
         const auto llfLights=renderer?LightLimitFixCausticLights(ctx,*g,data):std::nullopt;
         bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight,
                                  llfLights?&*llfLights:nullptr);
+        trace.useReceiver=useReceiver;trace.mayHaveLight=mayHaveLight;trace.llf=bool(llfLights);
+        const bool drawn=bottleProjection.Submitted(g,frame);
+        const V4 lighting=drawn?bottleProjection.SubmittedLighting():data.lighting;
+        std::copy_n(&lighting.x,4,trace.lighting);
+        trace.stage=drawn?std::string("drawn"):fmt::format("stopped: {}",bottleProjection.Status(frame));
 #else
         bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight);
 #endif
