@@ -188,8 +188,6 @@ ProjectionVertex VS(uint vertex:SV_VertexID) {
     }
 #endif
 #if defined(DBL_PROJECTION_VR)&&!defined(PROJECTION_MASK)
-    // Debug: no usable light. Cover the whole eye so it shows as a grey tint.
-    if(best<=0&&DebugMode){output.light.w=-1;output.position=float4(vertex&1?1:-1,vertex&2?1:-1,0,1);}
 #endif
     if(best<=0)return output;
 

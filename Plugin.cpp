@@ -1219,6 +1219,7 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
         // Nearby targets are fixed for the frame.
         const bool multiple=bool(nearbyProjections[1].body);
 #ifdef DBL_SKYRIM_VR
+        bottleProjection.debugBody=nearbyProjections[0].body.get();
         const auto llfLights=renderer?LightLimitFixCausticLights(ctx,*g,data):std::nullopt;
         bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight,
                                  llfLights?&*llfLights:nullptr);

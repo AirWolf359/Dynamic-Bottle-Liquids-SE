@@ -567,7 +567,7 @@ private:
                     ctx->PSSetConstantBuffers(13,1,&eyeBlock);
                     const float width=values.screen.x*.5f;
                     for(UINT eye=0;eye<2;++eye){
-                        const EyeConstants data{{width*float(eye),0,width,values.screen.y},eye,{causticDebug&&!writingMask?1u:0u,0,0}};
+                        const EyeConstants data{{width*float(eye),0,width,values.screen.y},eye,{causticDebug&&!writingMask&&owner==debugBody?1u:0u,0,0}};
                         ctx->UpdateSubresource(eyeBlock,0,nullptr,&data,0,0);
                         const D3D11_VIEWPORT half{width*float(eye),0,width,values.screen.y,values.screen.z,values.screen.w};
                         ctx->RSSetViewports(1,&half);
@@ -597,6 +597,9 @@ private:
     ComPtr<ID3D11ShaderResourceView> snapshotView,currentDepth,shadow,receiverDepth;
     OpticalBuffers::Target privateMask;
     bool causticDebug=false;
+public:
+    const RE::BSGeometry* debugBody{};  // test builds: the only bottle the caustic tint marks
+private:
     struct CasterBatch {
         std::array<Caster,maxPerFrame> entries;
         uint64_t frame=~0ull;
