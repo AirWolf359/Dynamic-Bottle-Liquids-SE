@@ -340,56 +340,6 @@ struct BottleProjection {
     }
 
 private:
-#ifdef DBL_SKYRIM_VR
-    // Test build: once, read Light Limit Fix's shadowing lights and the
-    // receiver's per-eye origin back, and log them next to the position the
-    // mask's vertex shader expects. Stalls the GPU once.
-    void ReportVRClusterLights(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* cluster){
-        static bool reported=false;
-        if(reported||!cluster)return;
-        reported=true;
-        ComPtr<ID3D11Device> device;ctx->GetDevice(&device);
-        auto readBack=[&](ID3D11Buffer* source,UINT offset,UINT bytes,std::vector<uint8_t>& out){
-            D3D11_BUFFER_DESC desc{};desc.ByteWidth=bytes;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-            ComPtr<ID3D11Buffer> staging;
-            if(!source||FAILED(device->CreateBuffer(&desc,nullptr,&staging)))return false;
-            const D3D11_BOX box{offset,0,0,offset+bytes,1,1};
-            ctx->CopySubresourceRegion(staging.Get(),0,0,0,0,source,0,&box);
-            D3D11_MAPPED_SUBRESOURCE mapped{};
-            if(FAILED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped)))return false;
-            out.assign(static_cast<uint8_t*>(mapped.pData),static_cast<uint8_t*>(mapped.pData)+bytes);
-            ctx->Unmap(staging.Get(),0);
-            return true;
-        };
-        ComPtr<ID3D11Resource> resource;cluster->GetResource(&resource);
-        ComPtr<ID3D11Buffer> lightsBuffer;resource.As(&lightsBuffer);
-        D3D11_BUFFER_DESC lightsDesc{};if(lightsBuffer)lightsBuffer->GetDesc(&lightsDesc);
-        std::vector<uint8_t> world,lightBytes;
-        const bool haveWorld=readBack(receiverWorld.buffer.Get(),receiverWorld.first*16,96,world);
-        const bool haveLights=lightsDesc.StructureByteStride==96&&readBack(lightsBuffer.Get(),0,lightsDesc.ByteWidth,lightBytes);
-        const auto offset=receiverOrigin-receiverAnchor;
-        SKSE::log::info("[DBL-VR-llf] stride={} elements={} expected light offset=[{:.1f} {:.1f} {:.1f}] radius={:.1f}",
-            lightsDesc.StructureByteStride,lightsDesc.StructureByteStride?lightsDesc.ByteWidth/lightsDesc.StructureByteStride:0,
-            offset.x,offset.y,offset.z,std::sqrt(receiverRadiusSquared));
-        if(!haveWorld||!haveLights)return;
-        const auto* w=reinterpret_cast<const float*>(world.data());
-        for(int eye=0;eye<2;++eye){
-            const float* r=w+12*eye;
-            SKSE::log::info("[DBL-VR-llf] eye {} expected position=[{:.1f} {:.1f} {:.1f}]",eye,offset.x+r[3],offset.y+r[7],offset.z+r[11]);
-        }
-        int logged=0;
-        for(size_t i=0;i+96<=lightBytes.size()&&logged<12;i+=96){
-            const auto* f=reinterpret_cast<const float*>(lightBytes.data()+i);
-            const auto* u=reinterpret_cast<const uint32_t*>(lightBytes.data()+i);
-            const uint32_t flags=u[20],channel=u[21];
-            if(!(flags&2))continue;
-            ++logged;
-            SKSE::log::info("[DBL-VR-llf]   light {} flags=0x{:x} channel={} radius={:.1f} color=[{:.2f} {:.2f} {:.2f}] eye0=[{:.1f} {:.1f} {:.1f}] eye1=[{:.1f} {:.1f} {:.1f}]",
-                i/96,flags,channel,f[4],f[0],f[1],f[2],f[8],f[9],f[10],f[12],f[13],f[14]);
-        }
-        if(!logged)SKSE::log::info("[DBL-VR-llf] no shadowing light in the list");
-    }
-#endif
     void EnsureDepthSnapshot(ID3D11Device* device,D3D11_TEXTURE2D_DESC depthDesc,
                              const D3D11_SHADER_RESOURCE_VIEW_DESC& viewDesc){
         auto oldFormat=DXGI_FORMAT_UNKNOWN;
@@ -507,9 +457,6 @@ private:
         if(writingMask){
             ComPtr<ID3D11ShaderResourceView> cluster;
             ctx->PSGetShaderResources(35,1,&cluster);
-#ifdef DBL_SKYRIM_VR
-            ReportVRClusterLights(ctx,cluster.Get());
-#endif
             ctx->VSGetShaderResources(35,1,&previousCluster);
             auto* clusterView=cluster.Get();ctx->VSSetShaderResources(35,1,&clusterView);
             previousStrict.Read(ctx,ranged.Get(),true,3);

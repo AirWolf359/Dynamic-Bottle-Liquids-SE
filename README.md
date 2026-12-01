@@ -53,7 +53,7 @@ The VR DLL loads only in Skyrim VR, and the Nexus SE/AE DLL doesn't load in VR. 
 - Late optical composition and the forward path haven't been ported to stereo yet, so every bottle is drawn directly. Scenes with many bottles may cost more than in SE or AE.
 - Fully opaque bottles cast their shadow into point-light shadow maps, as in SE and AE.
 - Caustics are drawn in each eye. Community Shaders' Light Limit Fix moves point lights out of the per-object light list that caustics read, so with it enabled, bottles cast no caustics.
-- See-through bottles cast tinted shadows from shadow-casting point lights, in each eye. With Light Limit Fix enabled, these shadows are skipped: like upstream, DBL only reads Community Shaders 1.9.1's light list, and Community Shaders Expanded's VR list uses another layout.
+- See-through bottles cast tinted shadows from shadow-casting point lights, in each eye. With Light Limit Fix, DBL reads Community Shaders Expanded's VR light list, which keeps a position per eye (upstream reads only Community Shaders 1.9.1's list). Open Shaders draws point-light shadows with its own shadow maps, so there bottles cast no see-through shadow.
 - The compact performance overlay only shows while the SKSE menu is open. In SE and AE it stays on screen.
 
 How the liquid looks depends on the bottle replacer's compatibility patch, as it does in SE and AE. For example, the Skyking Potent Potables patch deliberately draws opaque, textured liquid.
