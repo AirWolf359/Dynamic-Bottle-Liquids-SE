@@ -1022,10 +1022,17 @@ struct BottleReceiverMaskBinding {
                 point=ProjectionReceiverLight(*pass);
                 if(!point)return;
                 candidates=FindProjectionReceiverCandidates(*point);
-                if(!candidates->count)return;
+                if(!candidates->count){BottleProjection::ReportReceiver("Light found, but no caster within its radius");return;}
             }
+#ifdef DBL_SKYRIM_VR
+            // NativeSunShadow attaches the frame's mask to VR draws whose t14 is
+            // empty. A receiver gets the modified mask only where the engine bound one.
+            ComPtr<ID3D11ShaderResourceView> engineMask;
+            ctx->PSGetShaderResources(14,1,&engineMask);
+            if(!engineMask){BottleProjection::ReportReceiver("Receiver skipped: the engine bound no shadow mask at t14");return;}
+#endif
             auto mask=validateMask();
-            if(!mask)return;
+            if(!mask){BottleProjection::ReportReceiver("Receiver skipped: t14 isn't the frame's shadow mask");return;}
             ComPtr<ID3D11BlendState> blend;
             ctx->OMGetBlendState(&blend,nullptr,nullptr);
             if(blend){
@@ -1040,6 +1047,7 @@ struct BottleReceiverMaskBinding {
             }
             original=std::move(mask);
             context->PSSetShaderResources(14,1,&modified);
+            if constexpr(vrStereo)BottleProjection::ReportReceiver(std::format("Modified mask bound, first on {}",pass->geometry?pass->geometry->name.c_str():"?"));
         }catch(const std::exception& e){
             static bool reported=false;
             if(!reported){
@@ -1920,8 +1928,7 @@ void setup(RE::BSShader* shader,RE::BSRenderPass* pass,uint32_t flags) {
     dblui::CPUCost hooks(dblui::CPUStage::Hooks);
     if(!pass||!pass->geometry)return;
     setupGeometry=pass->geometry;
-    // Skyrim VR: the receiver shadow mask is not ported to stereo yet.
-    if(!vrStereo&&!bottleProjection.Casters(frame).empty()&&pass->numLights&&pass->sceneLights&&
+    if(!bottleProjection.Casters(frame).empty()&&pass->numLights&&pass->sceneLights&&
        !SkipProjectionForNoShadow(*pass,WorldProjectionLights()))projectionReceiverPass=pass;
     if(pass->geometry->name=="Reflection"&&pass->geometry->parent){
         for(const auto& child:pass->geometry->parent->GetChildren()){

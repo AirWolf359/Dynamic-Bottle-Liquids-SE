@@ -1,12 +1,17 @@
 // Project a bounded, light-attached transmission footprint onto opaque scene depth.
 // Trace the tapered radial sections and apply Beer–Lambert attenuation.
-#if defined(DBL_VR)&&!defined(PROJECTION_MASK)
+#if defined(DBL_VR)
 #define DBL_PROJECTION_VR 1
-// Skyrim VR: the caustic is drawn once per eye, into that eye's half of the
-// double-wide target. The world matrix, camera and point-light positions are
-// per eye, as in Bottle.hlsl. Light positions are [eye*count+i].
+// Skyrim VR: the caustic and the receiver mask are drawn once per eye, into
+// that eye's half of the double-wide target. The world matrix, camera and
+// point-light positions are per eye, as in Bottle.hlsl. Light positions are
+// [eye*count+i].
 cbuffer ProjectionEye : register(b13) { float4 EyeArea; uint Eye; }; // this eye's x, y, width, height
 cbuffer NativeGeometry : register(b2) { row_major float3x4 NativeWorldEyes[2] : packoffset(c0); };
+#ifdef PROJECTION_MASK
+// The caster relative to the receiver's origin, the same for both eyes.
+cbuffer RelativeCasterGeometry : register(b9) { row_major float3x4 RelativeCaster; float4 ReceiverLightOffsetRadius; };
+#endif
 cbuffer NativeFrame : register(b12) { row_major float4x4 ViewProjEyes[2] : packoffset(c16); };
 cbuffer BodyLights : register(b0) {
     float4 BodyChannels : packoffset(c14);
@@ -407,6 +412,14 @@ ProjectionColor PS(ProjectionVertex input) {
     float3 receiver=toLocal(p.xyz/max(p.w,1e-8));
 #ifdef PROJECTION_MASK
     if(depth>=Screen.w){MASK_REJECT(1);}
+#if defined(DBL_PROJECTION_VR)&&!defined(MASK_FRAGMENT_AUDIT)
+    // Test builds only (VRReceiverDebug.enable): halve the light's channel over
+    // the whole rectangle, to show where each eye's mask lands.
+    if(Lighting.x>1){
+        int debugChannel=(int)input.colorAndChannel.w;
+        if(debugChannel>=0&&debugChannel<4)return 1-.5*(float4)(int4(0,1,2,3)==debugChannel);
+    }
+#endif
 #ifdef MASK_FRAGMENT_AUDIT
     if(abs(CurrentDepth.Load(int3(pixel,0))-depth)>2e-6){MASK_REJECT(2);}
 #endif

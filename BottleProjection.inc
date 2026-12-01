@@ -29,7 +29,7 @@ struct BottleProjection {
         NativeConstantSlice geometry,lighting;
         geometry.Read(ctx,ranged.Get(),true,2);
         lighting.Read(ctx,ranged.Get(),false,2);
-        if(geometry.Contains(3)&&lighting.Contains(30)&&
+        if(geometry.Contains(worldRegisters)&&lighting.Contains(lightRegisters)&&
            receiverWorld.Copy(ctx,device.Get(),geometry)&&receiverLights.Copy(ctx,device.Get(),lighting)){
             receiverFrame=frame;
             receiverOrigin=origin;
@@ -64,9 +64,9 @@ struct BottleProjection {
         check(device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&vertex));
         check(D3DReadFileToBlob((directory/(vrStereo?"BottleProjectionPSVR.cso":"BottleProjectionPS.cso")).c_str(),code.ReleaseAndGetAddressOf()));
         check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pixel));
-        check(D3DReadFileToBlob((directory/"BottleShadowMaskVS.cso").c_str(),code.ReleaseAndGetAddressOf()));
+        check(D3DReadFileToBlob((directory/(vrStereo?"BottleShadowMaskVSVR.cso":"BottleShadowMaskVS.cso")).c_str(),code.ReleaseAndGetAddressOf()));
         check(device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&maskVertex));
-        check(D3DReadFileToBlob((directory/"BottleShadowMaskPS.cso").c_str(),code.ReleaseAndGetAddressOf()));
+        check(D3DReadFileToBlob((directory/(vrStereo?"BottleShadowMaskPSVR.cso":"BottleShadowMaskPS.cso")).c_str(),code.ReleaseAndGetAddressOf()));
         check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&maskPixel));
 
         D3D11_BUFFER_DESC bufferDesc{};
@@ -78,6 +78,8 @@ struct BottleProjection {
         if constexpr(vrStereo){
             bufferDesc.ByteWidth=sizeof(EyeConstants);
             check(device->CreateBuffer(&bufferDesc,nullptr,&eyeConstants));
+            receiverDebug=std::filesystem::exists(directory/"VRReceiverDebug.enable");
+            if(receiverDebug)SKSE::log::info("[DBL-VR-receiver] Debug tint enabled (VRReceiverDebug.enable)");
         }
         D3D11_BLEND_DESC blendDesc{};
         auto& color=blendDesc.RenderTarget[0];
@@ -149,12 +151,14 @@ struct BottleProjection {
 
     void BuildReceiverMask(ID3D11DeviceContext* ctx,uint64_t frame,ID3D11ShaderResourceView* original,
                            std::span<const Caster* const> batch){
-        if(maskFrame==frame||!maskMultiply||batch.empty()||!HasReceiverLight(frame))return;
+        if(maskFrame==frame||!maskMultiply)return;
+        if(batch.empty()){ReportReceiver("Mask not built: no caster within the light's reach");return;}
+        if(!HasReceiverLight(frame)){ReportReceiver("Mask not built: the receiver's light constants weren't captured");return;}
         attemptedFrame=frame;
         waiting="Waiting for the shadow receiver depth";
         ComPtr<ID3D11DepthStencilView> ds;
         ctx->OMGetRenderTargets(0,nullptr,&ds);
-        if(!ds)return;
+        if(!ds){ReportReceiver("Mask not built: no depth target on the receiver's draw");return;}
         ComPtr<ID3D11Resource> depthResource,maskResource;
         ds->GetResource(&depthResource);
         original->GetResource(&maskResource);
@@ -167,16 +171,21 @@ struct BottleProjection {
         original->GetDesc(&maskView);
         if(!SingleTexture(depthDesc)||!SingleTexture(maskDesc)||maskDesc.Width!=depthDesc.Width||
            maskDesc.Height!=depthDesc.Height||maskView.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D||
-           maskView.Format!=DXGI_FORMAT_R8G8B8A8_UNORM)return;
+           maskView.Format!=DXGI_FORMAT_R8G8B8A8_UNORM){
+            if constexpr(vrStereo)ReportReceiver(std::format("Mask not built: mask {}x{} format {} vs depth {}x{}",maskDesc.Width,maskDesc.Height,
+                int(maskView.Format),depthDesc.Width,depthDesc.Height));
+            return;
+        }
         const auto viewport=WorldViewport(ctx,depthDesc);
-        if(!viewport)return;
+        if(!viewport){ReportReceiver("Mask not built: the receiver's viewport isn't the world view");return;}
         ComPtr<ID3D11Device> device;
         ComPtr<ID3D11DeviceContext1> ranged;
         ctx->GetDevice(&device);
         ctx->QueryInterface(IID_PPV_ARGS(&ranged));
         NativeConstantSlice frameConstants;
         frameConstants.Read(ctx,ranged.Get(),true,12);
-        if(!frameConstants.Contains(12)||!SelectDepthView(device.Get(),depth.Get(),depthDesc))return;
+        if(!frameConstants.Contains(frameRegisters)){ReportReceiver("Mask not built: camera constants smaller than expected");return;}
+        if(!SelectDepthView(device.Get(),depth.Get(),depthDesc)){ReportReceiver("Mask not built: unsupported depth format");return;}
         if(maskSource!=source){
             maskDesc.Format=maskView.Format;
             maskDesc.Usage=D3D11_USAGE_DEFAULT;
@@ -200,10 +209,13 @@ struct BottleProjection {
         lights={};
         maskFrame=frame;
         maskCount=0;
+#ifdef DBL_SKYRIM_VR
+        ReportVRReceiverInputs(ctx,device.Get(),batch.size());
+#endif
         for(const auto* caster:batch){
             values=caster->data;
             values.screen=*viewport;
-            values.lighting={0,1,0,1};
+            values.lighting={receiverDebug?2.f:0.f,1,0,1};
             const auto& transform=caster->body->world;
             const auto offset=transform.translate-receiverAnchor;
             const float position[]{offset.x,offset.y,offset.z};
@@ -321,7 +333,82 @@ struct BottleProjection {
         submitted[submittedCount++]=body;
     }
 
+    // Skyrim VR: log each receiver mask outcome once.
+    static void ReportReceiver(std::string_view outcome){
+        if constexpr(vrStereo){
+            static std::unordered_set<std::string> reported;
+            if(reported.emplace(outcome).second)SKSE::log::info("[DBL-VR-receiver] {}",outcome);
+        }
+    }
+
 private:
+#ifdef DBL_SKYRIM_VR
+    // Test builds: read a constant range back once. Stalls the GPU once.
+    static bool ReadBack(ID3D11DeviceContext* ctx,ID3D11Device* device,ID3D11Buffer* buffer,UINT first,UINT registers,std::vector<V4>& out){
+        if(!buffer)return false;
+        D3D11_BUFFER_DESC source{};buffer->GetDesc(&source);
+        if((first+registers)*16>source.ByteWidth)return false;
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth=registers*16;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Buffer> staging;
+        if(FAILED(device->CreateBuffer(&desc,nullptr,&staging)))return false;
+        const D3D11_BOX box{first*16,0,0,(first+registers)*16,1,1};
+        ctx->CopySubresourceRegion(staging.Get(),0,0,0,0,buffer,0,&box);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if(FAILED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped)))return false;
+        const auto* data=static_cast<const V4*>(mapped.pData);
+        out.assign(data,data+registers);
+        ctx->Unmap(staging.Get(),0);
+        return true;
+    }
+    // The receiver's light and world constants the mask's vertex shader reads
+    // (donor path, lights local to the receiver), once.
+    void ReportVRReceiverInputs(ID3D11DeviceContext* ctx,ID3D11Device* device,size_t casterCount){
+        static bool reported=false;
+        if(reported)return;
+        reported=true;
+        std::vector<V4> w,l;
+        const bool haveWorld=ReadBack(ctx,device,receiverWorld.buffer.Get(),receiverWorld.first,worldRegisters,w);
+        const bool haveLights=ReadBack(ctx,device,receiverLights.buffer.Get(),receiverLights.first,lightRegisters,l);
+        const auto light=receiverOrigin-receiverAnchor;
+        SKSE::log::info("[DBL-VR-receiver] First mask: casters={} light_offset=[{:.1f} {:.1f} {:.1f}] light_radius={:.1f} world={} lights={}",
+            casterCount,light.x,light.y,light.z,std::sqrt(receiverRadiusSquared),haveWorld,haveLights);
+        if(!haveWorld||!haveLights)return;
+        const V4 counts=l[48],channels=l[14];
+        SKSE::log::info("[DBL-VR-receiver] receiver light counts=[{:.1f} {:.1f}] channels=[{:.1f} {:.1f} {:.1f} {:.1f}]",
+            counts.x,counts.y,channels.x,channels.y,channels.z,channels.w);
+        const int count=std::clamp(int(counts.x),0,7);
+        for(int eye=0;eye<2;++eye){
+            const V4* r=&w[3*eye];
+            SKSE::log::info("[DBL-VR-receiver] eye {} receiver translation=[{:.1f} {:.1f} {:.1f}] scale={:.3f}",eye,r[0].w,r[1].w,r[2].w,
+                std::sqrt(r[0].x*r[0].x+r[0].y*r[0].y+r[0].z*r[0].z));
+            for(int i=0;i<count;++i){
+                const V4 p=l[27+eye*count+i],c=l[41+i];
+                SKSE::log::info("[DBL-VR-receiver]   light {} pos=[{:.1f} {:.1f} {:.1f}] radius={:.1f} color=[{:.2f} {:.2f} {:.2f}] channel={}",
+                    i,p.x,p.y,p.z,p.w,c.x,c.y,c.z,i<4&&i<int(counts.y)?int((&channels.x)[i]):-1);
+            }
+        }
+    }
+    // Light Limit Fix's light list (t35) and header (b3) the mask reads when
+    // the vanilla arrays are empty. Upstream expects stride 80 (CS 1.9.1).
+    static void ReportVRCluster(ID3D11DeviceContext* ctx,ID3D11DeviceContext1* ranged,ID3D11ShaderResourceView* cluster){
+        static bool reported=false;
+        if(reported)return;
+        reported=true;
+        if(!cluster){SKSE::log::info("[DBL-VR-receiver] No Light Limit Fix light list at t35 on the receiver's draw");return;}
+        ComPtr<ID3D11Resource> resource;cluster->GetResource(&resource);
+        ComPtr<ID3D11Buffer> buffer;
+        D3D11_BUFFER_DESC desc{};
+        if(SUCCEEDED(resource.As(&buffer)))buffer->GetDesc(&desc);
+        NativeConstantSlice strict;strict.Read(ctx,ranged,false,3);
+        ComPtr<ID3D11Device> device;ctx->GetDevice(&device);
+        std::vector<V4> header;
+        const bool haveHeader=ReadBack(ctx,device.Get(),strict.buffer.Get(),strict.first,1,header);
+        uint32_t z=0;if(haveHeader)std::memcpy(&z,&header[0].z,4);
+        SKSE::log::info("[DBL-VR-receiver] Light Limit Fix light list: stride={} elements={} header={} header_z=0x{:x}",
+            desc.StructureByteStride,desc.StructureByteStride?desc.ByteWidth/desc.StructureByteStride:0,haveHeader,z);
+    }
+#endif
     void EnsureDepthSnapshot(ID3D11Device* device,D3D11_TEXTURE2D_DESC depthDesc,
                              const D3D11_SHADER_RESOURCE_VIEW_DESC& viewDesc){
         auto oldFormat=DXGI_FORMAT_UNKNOWN;
@@ -439,6 +526,9 @@ private:
         if(writingMask){
             ComPtr<ID3D11ShaderResourceView> cluster;
             ctx->PSGetShaderResources(35,1,&cluster);
+#ifdef DBL_SKYRIM_VR
+            ReportVRCluster(ctx,ranged.Get(),cluster.Get());
+#endif
             ctx->VSGetShaderResources(35,1,&previousCluster);
             auto* clusterView=cluster.Get();ctx->VSSetShaderResources(35,1,&clusterView);
             previousStrict.Read(ctx,ranged.Get(),true,3);
@@ -459,8 +549,8 @@ private:
             dblui::GPUCost timing(ctx,writingMask?dblui::GPUStage::Compose:dblui::GPUStage::CausticReceiver);
             if constexpr(vrStereo){
                 // Skyrim VR: one draw per eye, each in its half of the double-wide
-                // target. The receiver mask is not ported to stereo yet.
-                if(!writingMask&&eyeConstants){
+                // target, for the caustic and the receiver mask alike.
+                if(eyeConstants){
                     auto* eyeBlock=eyeConstants.Get();
                     ctx->VSSetConstantBuffers(13,1,&eyeBlock);
                     ctx->PSSetConstantBuffers(13,1,&eyeBlock);
@@ -495,6 +585,7 @@ private:
     ComPtr<ID3D11Texture2D> snapshot,currentDepthTexture,maskSource;
     ComPtr<ID3D11ShaderResourceView> snapshotView,currentDepth,shadow,receiverDepth;
     OpticalBuffers::Target privateMask;
+    bool receiverDebug=false;
     struct CasterBatch {
         std::array<Caster,maxPerFrame> entries;
         uint64_t frame=~0ull;
