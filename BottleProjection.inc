@@ -78,6 +78,8 @@ struct BottleProjection {
         if constexpr(vrStereo){
             bufferDesc.ByteWidth=sizeof(EyeConstants);
             check(device->CreateBuffer(&bufferDesc,nullptr,&eyeConstants));
+            causticDebug=std::filesystem::exists(directory/"VRCausticDebug.enable");
+            if(causticDebug)SKSE::log::info("[DBL-VR-caustic] Debug tint enabled (VRCausticDebug.enable)");
         }
         D3D11_BLEND_DESC blendDesc{};
         auto& color=blendDesc.RenderTarget[0];
@@ -565,7 +567,7 @@ private:
                     ctx->PSSetConstantBuffers(13,1,&eyeBlock);
                     const float width=values.screen.x*.5f;
                     for(UINT eye=0;eye<2;++eye){
-                        const EyeConstants data{{width*float(eye),0,width,values.screen.y},eye,{}};
+                        const EyeConstants data{{width*float(eye),0,width,values.screen.y},eye,{causticDebug&&!writingMask?1u:0u,0,0}};
                         ctx->UpdateSubresource(eyeBlock,0,nullptr,&data,0,0);
                         const D3D11_VIEWPORT half{width*float(eye),0,width,values.screen.y,values.screen.z,values.screen.w};
                         ctx->RSSetViewports(1,&half);
@@ -594,6 +596,7 @@ private:
     ComPtr<ID3D11Texture2D> snapshot,currentDepthTexture,maskSource;
     ComPtr<ID3D11ShaderResourceView> snapshotView,currentDepth,shadow,receiverDepth;
     OpticalBuffers::Target privateMask;
+    bool causticDebug=false;
     struct CasterBatch {
         std::array<Caster,maxPerFrame> entries;
         uint64_t frame=~0ull;
