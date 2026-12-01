@@ -389,13 +389,16 @@ struct BottleProjection {
     // both eyes): channels c14, positions c27 [eye*count+i], colours c41,
     // counts c48 (lights, shadowed lights).
     struct LocalLight { float position[3],radius,color[3]; int channel; };
+    // Ranged binds (VSSetConstantBuffers1) take a multiple of 16 registers;
+    // with 49 the bind is dropped and the shader reads no lights.
+    static constexpr UINT llfRegisters=(lightRegisters+15)/16*16;
     std::optional<NativeConstantSlice> LocalLightConstants(ID3D11DeviceContext* ctx,const LocalLight* lights,UINT count,UINT shadowed){
         if(!llfLights){
             ComPtr<ID3D11Device> device;ctx->GetDevice(&device);
-            D3D11_BUFFER_DESC desc{};desc.ByteWidth=16*lightRegisters;desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            D3D11_BUFFER_DESC desc{};desc.ByteWidth=16*llfRegisters;desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
             if(FAILED(device->CreateBuffer(&desc,nullptr,&llfLights)))return std::nullopt;
         }
-        V4 registers[lightRegisters]{};
+        V4 registers[llfRegisters]{};
         for(UINT i=0;i<count;++i){
             const auto& l=lights[i];
             if(i<4)(&registers[14].x)[i]=float(l.channel);
@@ -404,7 +407,7 @@ struct BottleProjection {
         }
         registers[48]={float(count),float(shadowed),0,0};
         ctx->UpdateSubresource(llfLights.Get(),0,nullptr,registers,0,0);
-        NativeConstantSlice slice;slice.buffer=llfLights;slice.first=0;slice.count=lightRegisters;
+        NativeConstantSlice slice;slice.buffer=llfLights;slice.first=0;slice.count=llfRegisters;
         return slice;
     }
 #endif
