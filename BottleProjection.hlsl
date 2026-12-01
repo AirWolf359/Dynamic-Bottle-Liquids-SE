@@ -355,11 +355,11 @@ struct ProjectionColor {
 #if defined(DBL_PROJECTION_VR)&&!defined(PROJECTION_MASK)
 // Test builds (VRCausticDebug.enable): tint each covered pixel by the test that
 // rejected it. 0 no light, 1 depth, 2 normal, 3 light radius, 4 facing away,
-// 5 outside the bottle's cone, 6 tile edge, 7 empty focus or optics, 8 distance,
-// 9 hidden by the light's shadow mask.
+// 5 outside the bottle's cone, 6 tile edge, 7 empty focus or optics (red), 8 distance,
+// 9 hidden by the light's shadow mask (yellow).
 ProjectionColor DebugResult(int code){
     static const float3 tint[10]={float3(.2,.2,.2),float3(.35,0,0),float3(.35,.15,0),float3(.3,.3,0),float3(.2,0,.35),
-                                  float3(0,.3,.3),float3(.35,0,.3),float3(0,0,.4),float3(.35,.35,.35),float3(0,.12,.4)};
+                                  float3(0,.3,.3),float3(.35,0,.3),float3(.8,0,0),float3(.35,.35,.35),float3(.7,.7,0)};
     ProjectionColor result;
     result.focusedLight=float4(tint[clamp(code,0,9)],0);
     result.transmission=1;
