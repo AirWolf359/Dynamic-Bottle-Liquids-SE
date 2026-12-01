@@ -1114,10 +1114,9 @@ std::optional<NativeConstantSlice> LightLimitFixCausticLights(ID3D11DeviceContex
     auto slice=bottleProjection.LocalLightConstants(ctx,lights.data(),count,shadowed);
     if(!slice)return std::nullopt;
     data.lighting.x=1;
-    // Test build: log the first two bottles' light sets as the caustic scores them.
-    static int reported=0;
-    if(reported<2){
-        ++reported;
+    // Test build: log each bottle type's light set once (up to 8) as the caustic scores them.
+    static std::unordered_set<std::string> reportedProfiles;
+    if(reportedProfiles.size()<8&&reportedProfiles.emplace(g.name.c_str()).second){
         SKSE::log::info("[DBL-VR-caustic] Light Limit Fix: caustic lights built from the scene lights of {}: {} lights, {} shadowed",g.name.c_str(),count,shadowed);
         for(UINT i=0;i<count;++i){
             const auto& l=lights[i];
@@ -1181,6 +1180,15 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
         SKSE::log::info("[DBL-shadow-caster] registered {} on main scene",g->name.c_str());
     }
     if(data.controls.z<=0)return;
+#ifdef DBL_SKYRIM_VR
+    // Test build: VRCausticBoost.enable makes the caustic 25 times brighter.
+    static const bool causticBoost=[](){
+        const bool on=std::filesystem::exists(root/"VRCausticBoost.enable");
+        if(on)SKSE::log::info("[DBL-VR-caustic] Caustic boost enabled (VRCausticBoost.enable)");
+        return on;
+    }();
+    if(causticBoost)data.controls.z*=25.f;
+#endif
     const bool useReceiver=!reflection&&bottleProjection.ReceiverReaches(g,frame)&&
         (!point||point==bottleProjection.ReceiverLight(frame));
     const bool mayHaveLight=CausticMayHaveLight(active,WorldProjectionLights(),g->world,data.body,reflectionShadowed||useReceiver);
