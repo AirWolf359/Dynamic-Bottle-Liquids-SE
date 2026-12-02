@@ -244,7 +244,8 @@ struct BottleProjection {
     // A bottle can project once per frame and only into the verified MAIN view.
     void Prepare(ID3D11DeviceContext* ctx,const RE::BSGraphics::RendererData* renderer,
                  const RE::BSGeometry* body,uint64_t frame,Constants data,const NativeConstantSlice* reflection,
-                 bool nativeShadowed,bool useReceiver,bool multiple,SceneSnapshot* freshCapture,bool mayHaveLight){
+                 bool nativeShadowed,bool useReceiver,bool multiple,SceneSnapshot* freshCapture,bool mayHaveLight,
+                 const NativeConstantSlice* replacementLights=nullptr){
         attemptedFrame=frame;
         if(!mayHaveLight){
             waiting="No eligible point light for caustics";
@@ -307,6 +308,7 @@ struct BottleProjection {
         nativeWorld.Read(ctx,ranged.Get(),true,2);
         nativeFrame.Read(ctx,ranged.Get(),true,12);
         nativeLights.Read(ctx,ranged.Get(),false,2);
+        if(replacementLights)nativeLights=*replacementLights;
         waiting="Waiting for native camera and light constants";
         if(!nativeWorld.Contains(worldRegisters)||!nativeFrame.Contains(frameRegisters)||
            (!nativeLights.Contains(lightRegisters)&&!reflection&&!useReceiver))return;
@@ -342,6 +344,35 @@ struct BottleProjection {
         submitted[submittedCount++]=body;
     }
 
+#ifdef DBL_SKYRIM_VR
+    // Skyrim VR: with Light Limit Fix the per-object light arrays are empty.
+    // Build the caustic's light constants from the bottle's scene lights, in
+    // the native VR layout, with positions local to the bottle (the same for
+    // both eyes): channels c14, positions c27 [eye*count+i], colours c41,
+    // counts c48 (lights, shadowed lights).
+    struct LocalLight { float position[3],radius,color[3]; int channel; };
+    // Ranged binds (VSSetConstantBuffers1) take a multiple of 16 registers;
+    // with 49 the bind is dropped and the shader reads no lights.
+    static constexpr UINT llfRegisters=(lightRegisters+15)/16*16;
+    std::optional<NativeConstantSlice> LocalLightConstants(ID3D11DeviceContext* ctx,const LocalLight* lights,UINT count,UINT shadowed){
+        if(!llfLights){
+            ComPtr<ID3D11Device> device;ctx->GetDevice(&device);
+            D3D11_BUFFER_DESC desc{};desc.ByteWidth=16*llfRegisters;desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            if(FAILED(device->CreateBuffer(&desc,nullptr,&llfLights)))return std::nullopt;
+        }
+        V4 registers[llfRegisters]{};
+        for(UINT i=0;i<count;++i){
+            const auto& l=lights[i];
+            if(i<4)(&registers[14].x)[i]=float(l.channel);
+            for(UINT eye=0;eye<2;++eye)registers[27+eye*count+i]={l.position[0],l.position[1],l.position[2],l.radius};
+            registers[41+i]={l.color[0],l.color[1],l.color[2],1};
+        }
+        registers[48]={float(count),float(shadowed),0,0};
+        ctx->UpdateSubresource(llfLights.Get(),0,nullptr,registers,0,0);
+        NativeConstantSlice slice;slice.buffer=llfLights;slice.first=0;slice.count=llfRegisters;
+        return slice;
+    }
+#endif
     // Skyrim VR: Light Limit Fix empties the per-object light arrays, and the
     // mask then reads its light list (t35). The VR mask reads Community Shaders
     // Expanded's layout, 96 bytes per light with a position per eye; any other
@@ -526,7 +557,7 @@ private:
     NativeConstantSlice world,camera,lights,donorLights,localDonor,receiverLights,receiverWorld;
     struct EyeConstants { V4 area; UINT eye,pad[3]; };
     static_assert(sizeof(EyeConstants)==32);
-    ComPtr<ID3D11Buffer> constants,relativeCaster,eyeConstants;
+    ComPtr<ID3D11Buffer> constants,relativeCaster,eyeConstants,llfLights;
     ComPtr<ID3D11VertexShader> vertex,maskVertex;
     ComPtr<ID3D11PixelShader> pixel,maskPixel;
     ComPtr<ID3D11BlendState> modulate,maskMultiply;
