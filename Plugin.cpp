@@ -57,6 +57,10 @@ const std::filesystem::path root=L"Data/SKSE/Plugins/SkyrimBottlePrototype";
 #ifdef DBL_SKYRIM_VR
 // Test build (ENB report): flag files that switch off one VR pass each.
 bool vrNoCaustics=false,vrNoGlassShadows=false,vrMaskMainOnly=false;
+// Under ENB's d3d11 wrapper, the see-through glass shadow shows up as a
+// misplaced copy of the glass in each eye, although every input of the mask
+// (depth, camera, receiver constants, target) checks out. Keep it off there.
+bool vrGlassShadowsOffForENB=false;
 #endif
 #include "VisualValues.h"
 struct Profile { VisualValues visual; float designedFill=0;double designedHeight=0; nuka::Settings settings; V4 color; UINT indices; nuka::Constants distant{};
@@ -2221,7 +2225,7 @@ void setup(RE::BSShader* shader,RE::BSRenderPass* pass,uint32_t flags) {
     if(!pass||!pass->geometry)return;
     setupGeometry=pass->geometry;
 #ifdef DBL_SKYRIM_VR
-    const bool anyCaster=!vrNoGlassShadows&&(!bottleProjection.Casters(frame).empty()||HoldingCasters());
+    const bool anyCaster=!vrNoGlassShadows&&!vrGlassShadowsOffForENB&&(!bottleProjection.Casters(frame).empty()||HoldingCasters());
 #else
     const bool anyCaster=!bottleProjection.Casters(frame).empty();
 #endif
@@ -2305,6 +2309,22 @@ void install() {
         vrNoCaustics=std::filesystem::exists(root/"VRNoCaustics.enable");
         vrNoGlassShadows=std::filesystem::exists(root/"VRNoGlassShadows.enable");
         vrMaskMainOnly=std::filesystem::exists(root/"VRMaskMainOnly.enable");
+        {
+            HMODULE module{};
+            wchar_t path[MAX_PATH]{};
+            if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                   static_cast<LPCWSTR>(static_cast<void*>(*reinterpret_cast<void***>(data->context))),&module))
+                GetModuleFileNameW(module,path,MAX_PATH);
+            auto name=std::filesystem::path(path).filename().wstring();
+            std::ranges::transform(name,name.begin(),[](wchar_t c){return static_cast<wchar_t>(std::towlower(c));});
+            const bool enb=name.find(L"enb")!=std::wstring::npos||GetModuleHandleW(L"SkyrimVR_ENB.dll");
+            if(enb){
+                vrGlassShadowsOffForENB=!std::filesystem::exists(root/"VRGlassShadowsWithENB.enable");
+                SKSE::log::info("[DBL-VR] ENB detected: see-through glass shadows {}",vrGlassShadowsOffForENB?
+                    "off (they show as a misplaced copy in each eye under ENB; VRGlassShadowsWithENB.enable keeps them on)":
+                    "kept on (VRGlassShadowsWithENB.enable)");
+            }
+        }
         if(vrMaskMainOnly)SKSE::log::info("[DBL-VR-enb] glass shadows only on draws to the main double-wide target (VRMaskMainOnly.enable)");
         SKSE::log::info("[DBL-VR-enb] caustics={} glass_shadows={}",vrNoCaustics?"off (VRNoCaustics.enable)":"on",
             vrNoGlassShadows?"off (VRNoGlassShadows.enable)":"on");
