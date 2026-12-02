@@ -11,9 +11,6 @@ struct BottleProjection {
 
 #include "ProjectionTile.inc"
 
-#ifdef DBL_SKYRIM_VR
-    const char* receiverName=""; // test build
-#endif
     bool HasReceiverLight(uint64_t frame) const { return receiverFrame==frame; }
     const RE::BSLight* ReceiverLight(uint64_t frame) const { return HasReceiverLight(frame)?receiverLight:nullptr; }
     const RE::BSLight* RecentReceiverLight(uint64_t frame) const {
@@ -39,16 +36,6 @@ struct BottleProjection {
             receiverRadiusSquared=radiusSquared;
             receiverAnchor=anchor;
             receiverLight=light;
-#ifdef DBL_SKYRIM_VR
-            static int dumped=0;
-            if(dumped<2){
-                ++dumped;
-                DumpSlice(ctx,"receiver",receiverName,geometry,false,anchor);
-                DumpSlice(ctx,"receiver",receiverName,lighting,true,anchor);
-                SKSE::log::info("[DBL-VR-enb] receiver above: light at [{:.1f} {:.1f} {:.1f}] radius {:.0f}",
-                    origin.x,origin.y,origin.z,std::sqrt(radiusSquared));
-            }
-#endif
         }
     }
 
@@ -56,14 +43,6 @@ struct BottleProjection {
         return std::max(CausticCount(frame),ShadowCount(frame));
     }
     size_t ShadowCount(uint64_t frame) const { return maskFrame==frame?maskCount:0; }
-#ifdef DBL_SKYRIM_VR
-    // Test build: the bottles whose glass shadow went into this frame's mask.
-    std::array<const RE::BSGeometry*,maxPerFrame> maskBodies{};
-    bool InMask(const RE::BSGeometry* body,uint64_t frame) const {
-        const auto count=ShadowCount(frame);
-        return std::find(maskBodies.begin(),maskBodies.begin()+count,body)!=maskBodies.begin()+count;
-    }
-#endif
     size_t CausticCount(uint64_t frame) const { return submittedFrame==frame?submittedCount:0; }
     std::string_view Status(uint64_t frame) const {
         if(Count(frame))return "Projection drawn on the world scene";
@@ -191,9 +170,6 @@ struct BottleProjection {
 
     void BuildReceiverMask(ID3D11DeviceContext* ctx,uint64_t frame,ID3D11ShaderResourceView* original,
                            std::span<const Caster* const> batch){
-#ifdef DBL_SKYRIM_VR
-        ProbeReport(ctx,frame);
-#endif
         if(maskFrame==frame||!maskMultiply||batch.empty()||!HasReceiverLight(frame))return;
         attemptedFrame=frame;
         waiting="Waiting for the shadow receiver depth";
@@ -222,9 +198,6 @@ struct BottleProjection {
         NativeConstantSlice frameConstants;
         frameConstants.Read(ctx,ranged.Get(),true,12);
         if(!frameConstants.Contains(frameRegisters)||!SelectDepthView(device.Get(),depth.Get(),depthDesc))return;
-#ifdef DBL_SKYRIM_VR
-        ProbeMask(ctx,device.Get(),depth.Get(),frameConstants,frame);
-#endif
         if(maskSource!=source){
             maskDesc.Format=maskView.Format;
             maskDesc.Usage=D3D11_USAGE_DEFAULT;
@@ -264,9 +237,6 @@ struct BottleProjection {
             }
             ctx->UpdateSubresource(relativeCaster.Get(),0,nullptr,relative,0,0);
             Submit(ctx,privateMask.rt.Get(),true,caster->body,frame);
-#ifdef DBL_SKYRIM_VR
-            maskBodies[maskCount]=caster->body;
-#endif
             ++maskCount;
         }
     }
@@ -343,15 +313,6 @@ struct BottleProjection {
         if(!nativeWorld.Contains(worldRegisters)||!nativeFrame.Contains(frameRegisters)||
            (!nativeLights.Contains(lightRegisters)&&!reflection&&!useReceiver))return;
         waiting="Unable to copy the scene inputs";
-#ifdef DBL_SKYRIM_VR
-        ProbeBottle(ctx,device.Get(),depth.Get(),nativeFrame,frame);
-        static int bottleDumps=0;
-        if(bottleDumps<2){
-            ++bottleDumps;
-            DumpSlice(ctx,"bottle",body->name.c_str(),nativeWorld,false,body->world.translate);
-            DumpSlice(ctx,"bottle",body->name.c_str(),nativeLights,true,body->world.translate);
-        }
-#endif
         if(!SelectDepthView(device.Get(),depth.Get(),depthDesc))return;
         // Submit unbinds the world DSV before sampling. For a single receiver,
         // Test241's first depth copy and live view therefore contain identical pixels.
@@ -593,149 +554,6 @@ private:
         for(size_t i=0;i<std::size(pixelSlots);++i)oldPS[i].Bind(ctx,ranged.Get(),false,pixelSlots[i]);
     }
 
-#ifdef DBL_SKYRIM_VR
-    // Test build (ENB report): compare the depth and camera the mask reads with
-    // the ones the bottle draw sees later in the same frame.
-    struct DepthProbe {
-        int state=0; uint64_t frame=~0ull; int attempts=0;
-        ComPtr<ID3D11Texture2D> depthA,depthB; ComPtr<ID3D11Buffer> cameraA,cameraB;
-        UINT firstA{},firstB{}; const void* textureA{}; const void* textureB{}; const void* bufferA{}; const void* bufferB{};
-        DXGI_FORMAT format{}; UINT width{},height{};
-    } probe;
-    static ComPtr<ID3D11Texture2D> ProbeTexture(ID3D11Device* device,ID3D11DeviceContext* ctx,ID3D11Texture2D* source){
-        D3D11_TEXTURE2D_DESC d{};source->GetDesc(&d);
-        d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.MiscFlags=0;
-        ComPtr<ID3D11Texture2D> copy;
-        if(FAILED(device->CreateTexture2D(&d,nullptr,&copy)))return nullptr;
-        ctx->CopyResource(copy.Get(),source);
-        return copy;
-    }
-    static ComPtr<ID3D11Buffer> ProbeBuffer(ID3D11Device* device,ID3D11DeviceContext* ctx,ID3D11Buffer* source){
-        if(!source)return nullptr;
-        D3D11_BUFFER_DESC d{};source->GetDesc(&d);
-        d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.MiscFlags=0;d.StructureByteStride=0;
-        ComPtr<ID3D11Buffer> copy;
-        if(FAILED(device->CreateBuffer(&d,nullptr,&copy)))return nullptr;
-        ctx->CopyResource(copy.Get(),source);
-        return copy;
-    }
-    // Test build (ENB report): dump a slice's per-eye world rows and first light registers once.
-    static void DumpSlice(ID3D11DeviceContext* ctx,const char* what,const char* name,const NativeConstantSlice& slice,bool lights,RE::NiPoint3 anchor){
-        if(!slice.buffer)return;
-        ComPtr<ID3D11Device> device;ctx->GetDevice(&device);
-        D3D11_BUFFER_DESC d{};slice.buffer->GetDesc(&d);
-        auto copy=ProbeBuffer(device.Get(),ctx,slice.buffer.Get());
-        if(!copy)return;
-        D3D11_MAPPED_SUBRESOURCE m{};
-        if(FAILED(ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&m)))return;
-        const float* f=reinterpret_cast<const float*>(static_cast<const uint8_t*>(m.pData)+slice.first*16);
-        const UINT available=d.ByteWidth/16>slice.first?d.ByteWidth/16-slice.first:0;
-        const auto reg=[&](UINT r){return r<available?std::format("[{:.3f} {:.3f} {:.3f} {:.3f}]",f[r*4],f[r*4+1],f[r*4+2],f[r*4+3]):std::string("[n/a]");};
-        std::string text;
-        if(!lights){
-            text=std::format("eye0 rows {} {} {}; eye1 rows {} {} {}; eye0 translation [{:.2f} {:.2f} {:.2f}] eye1 translation [{:.2f} {:.2f} {:.2f}]",
-                reg(0),reg(1),reg(2),reg(3),reg(4),reg(5),
-                available>2?f[3]:0.f,available>2?f[7]:0.f,available>2?f[11]:0.f,available>5?f[15]:0.f,available>5?f[19]:0.f,available>5?f[23]:0.f);
-        }else{
-            for(UINT r=0;r<std::min<UINT>(available,49);++r)
-                if(f[r*4]||f[r*4+1]||f[r*4+2]||f[r*4+3])text+=std::format(" c{}={}",r,reg(r));
-        }
-        ctx->Unmap(copy.Get(),0);
-        SKSE::log::info("[DBL-VR-enb] {} {} on {}: buffer {} bytes, first {} count {}, anchor [{:.1f} {:.1f} {:.1f}]: {}",
-            what,lights?"PS cb2":"VS cb2",name,d.ByteWidth,slice.first,slice.count,anchor.x,anchor.y,anchor.z,text);
-    }
-    void ProbeMask(ID3D11DeviceContext* ctx,ID3D11Device* device,ID3D11Texture2D* depth,const NativeConstantSlice& cam,uint64_t now){
-        if(probe.state!=0||probe.attempts>=20)return;
-        D3D11_TEXTURE2D_DESC d{};depth->GetDesc(&d);
-        probe.depthA=ProbeTexture(device,ctx,depth);probe.cameraA=ProbeBuffer(device,ctx,cam.buffer.Get());
-        if(!probe.depthA||!probe.cameraA)return;
-        ++probe.attempts;
-        probe.firstA=cam.first;probe.textureA=depth;probe.bufferA=cam.buffer.Get();
-        probe.format=d.Format;probe.width=d.Width;probe.height=d.Height;probe.frame=now;probe.state=1;
-    }
-    void ProbeBottle(ID3D11DeviceContext* ctx,ID3D11Device* device,ID3D11Texture2D* depth,const NativeConstantSlice& cam,uint64_t now){
-        if(probe.state!=1)return;
-        if(now!=probe.frame){probe.state=0;return;}
-        D3D11_TEXTURE2D_DESC d{};depth->GetDesc(&d);
-        if(d.Width!=probe.width||d.Height!=probe.height||d.Format!=probe.format){
-            SKSE::log::info("[DBL-VR-enb] depth at the bottle differs from the mask's: {}x{} format {} vs {}x{} format {}",
-                d.Width,d.Height,int(d.Format),probe.width,probe.height,int(probe.format));
-            probe.state=3;return;
-        }
-        probe.depthB=ProbeTexture(device,ctx,depth);probe.cameraB=ProbeBuffer(device,ctx,cam.buffer.Get());
-        if(!probe.depthB||!probe.cameraB){probe.state=0;return;}
-        probe.firstB=cam.first;probe.textureB=depth;probe.bufferB=cam.buffer.Get();probe.state=2;
-    }
-    void ProbeReport(ID3D11DeviceContext* ctx,uint64_t now){
-        if(probe.state!=2||now<probe.frame+2)return;
-        probe.state=3;
-        UINT bytes=0;uint32_t keep=~0u;
-        switch(probe.format){
-        case DXGI_FORMAT_R24G8_TYPELESS:case DXGI_FORMAT_D24_UNORM_S8_UINT:bytes=4;keep=0x00FFFFFFu;break;
-        case DXGI_FORMAT_R32_TYPELESS:case DXGI_FORMAT_D32_FLOAT:case DXGI_FORMAT_R32_FLOAT:bytes=4;break;
-        case DXGI_FORMAT_R32G8X24_TYPELESS:case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:bytes=8;break;
-        default:break;
-        }
-        std::string depthText="unsupported format";
-        if(bytes){
-            D3D11_MAPPED_SUBRESOURCE a{},b{};
-            if(SUCCEEDED(ctx->Map(probe.depthA.Get(),0,D3D11_MAP_READ,0,&a))){
-                if(SUCCEEDED(ctx->Map(probe.depthB.Get(),0,D3D11_MAP_READ,0,&b))){
-                    const auto value=[&](const D3D11_MAPPED_SUBRESOURCE& m,UINT x,UINT y){
-                        uint32_t v;memcpy(&v,static_cast<const uint8_t*>(m.pData)+size_t(y)*m.RowPitch+size_t(x)*bytes,4);return v&keep;
-                    };
-                    // The most common value in each copy is the clear value.
-                    std::unordered_map<uint32_t,uint32_t> histA,histB;
-                    for(UINT y=0;y<probe.height;y+=8)for(UINT x=0;x<probe.width;x+=8){++histA[value(a,x,y)];++histB[value(b,x,y)];}
-                    const auto mode=[](const auto& h){return std::max_element(h.begin(),h.end(),[](auto& p,auto& q){return p.second<q.second;})->first;};
-                    const uint32_t clearA=mode(histA),clearB=mode(histB);
-                    uint64_t total[2]{},same[2]{},emptyAtMask[2]{},emptyAtBottle[2]{},nearerAtMask[2]{},fartherAtMask[2]{};
-                    for(UINT y=0;y<probe.height;y+=4)for(UINT x=0;x<probe.width;x+=4){
-                        const int eye=x>=probe.width/2;
-                        const uint32_t va=value(a,x,y),vb=value(b,x,y);
-                        ++total[eye];
-                        if(va==vb){++same[eye];continue;}
-                        if(va==clearA)++emptyAtMask[eye];
-                        else if(vb==clearB)++emptyAtBottle[eye];
-                        else if(keep!=~0u?va<vb:std::bit_cast<float>(va)<std::bit_cast<float>(vb))++nearerAtMask[eye];
-                        else ++fartherAtMask[eye];
-                    }
-                    const auto pct=[](uint64_t n,uint64_t t){return t?100.0*double(n)/double(t):0.0;};
-                    depthText.clear();
-                    for(int eye=0;eye<2;++eye)
-                        depthText+=std::format(" {} eye: same {:.1f}%, empty at mask {:.1f}%, empty at bottle {:.1f}%, smaller at mask {:.1f}%, larger at mask {:.1f}%;",
-                            eye?"right":"left",pct(same[eye],total[eye]),pct(emptyAtMask[eye],total[eye]),pct(emptyAtBottle[eye],total[eye]),
-                            pct(nearerAtMask[eye],total[eye]),pct(fartherAtMask[eye],total[eye]));
-                    depthText+=std::format(" clear values 0x{:X} / 0x{:X}",clearA,clearB);
-                    ctx->Unmap(probe.depthB.Get(),0);
-                }
-                ctx->Unmap(probe.depthA.Get(),0);
-            }
-        }
-        std::string cameraText="unreadable";
-        D3D11_MAPPED_SUBRESOURCE a{},b{};
-        if(SUCCEEDED(ctx->Map(probe.cameraA.Get(),0,D3D11_MAP_READ,0,&a))){
-            if(SUCCEEDED(ctx->Map(probe.cameraB.Get(),0,D3D11_MAP_READ,0,&b))){
-                const float* fa=reinterpret_cast<const float*>(static_cast<const uint8_t*>(a.pData)+probe.firstA*16);
-                const float* fb=reinterpret_cast<const float*>(static_cast<const uint8_t*>(b.pData)+probe.firstB*16);
-                int differing=0;std::string first;
-                for(UINT i=0;i<frameRegisters*4;++i)if(std::abs(fa[i]-fb[i])>1e-4f*std::max(1.f,std::abs(fb[i]))){
-                    if(++differing<=6)first+=std::format(" c{}.{}={:.4g}/{:.4g}",i/4,"xyzw"[i%4],fa[i],fb[i]);
-                }
-                cameraText=std::format("{} of {} values differ (mask/bottle):{}",differing,frameRegisters*4,first.empty()?" none":first);
-                const auto row=[&](const float* f,UINT reg){return std::format("[{:.3f} {:.3f} {:.3f} {:.3f}]",f[reg*4],f[reg*4+1],f[reg*4+2],f[reg*4+3]);};
-                cameraText+=std::format("; mask ViewProj eye0 row0 {} eye1 row0 {}; bottle eye0 row0 {} eye1 row0 {}",
-                    row(fa,16),row(fa,20),row(fb,16),row(fb,20));
-                ctx->Unmap(probe.cameraB.Get(),0);
-            }
-            ctx->Unmap(probe.cameraA.Get(),0);
-        }
-        SKSE::log::info("[DBL-VR-enb] depth probe: {}x{} format {}, same texture {}; same camera buffer {} (first {}/{});{}",
-            probe.width,probe.height,int(probe.format),probe.textureA==probe.textureB,probe.bufferA==probe.bufferB,probe.firstA,probe.firstB,depthText);
-        SKSE::log::info("[DBL-VR-enb] camera probe: {}",cameraText);
-        probe.depthA.Reset();probe.depthB.Reset();probe.cameraA.Reset();probe.cameraB.Reset();
-    }
-#endif
     NativeConstantSlice world,camera,lights,donorLights,localDonor,receiverLights,receiverWorld;
     struct EyeConstants { V4 area; UINT eye,pad[3]; };
     static_assert(sizeof(EyeConstants)==32);

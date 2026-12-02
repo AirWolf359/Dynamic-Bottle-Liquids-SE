@@ -55,8 +55,6 @@ UINT TriShapeIndexCount(const RE::BSTriShape& shape){
 using nuka::Vec; using nuka::V4;
 const std::filesystem::path root=L"Data/SKSE/Plugins/SkyrimBottlePrototype";
 #ifdef DBL_SKYRIM_VR
-// Test build (ENB report): flag files that switch off one VR pass each.
-bool vrNoCaustics=false,vrNoGlassShadows=false,vrMaskMainOnly=false;
 // Under ENB's d3d11 wrapper, the see-through glass shadow shows up as a
 // misplaced copy of the glass in each eye, although every input of the mask
 // (depth, camera, receiver constants, target) checks out. Keep it off there.
@@ -881,16 +879,6 @@ void PruneHeldCasters(){
 bool HoldingCasters(){
     return std::any_of(heldCasters.begin(),heldCasters.end(),[](const HeldCaster& h){return bool(h.body);});
 }
-// Test build: how often out-of-view bottles cast a glass shadow.
-uint64_t heldCountedFrame=~0ull,heldUsedFrames{},heldWindowFrames{};
-size_t heldMostAtOnce{};
-// Test build: the last candidate list of the frame, to explain shadow gaps.
-uint64_t candidateFrame=~0ull;
-std::array<const RE::BSGeometry*,BottleProjection::maxPerFrame> candidateBodies{};
-size_t candidateCount{},candidateFresh{},candidateDropped{};
-struct GapState { const RE::BSGeometry* body{}; uint64_t lastShadow=~0ull; std::string missing; };
-std::array<GapState,BottleProjection::maxPerFrame*2> gapStates;
-int gapLines{};
 #endif
 
 bool UsesNativeOpaqueShadow(const RE::BSGeometry* body){
@@ -1088,37 +1076,14 @@ ProjectionReceiverCandidates FindProjectionReceiverCandidates(const RE::BSLight&
     // A bottle back in view is nearby a frame before its fresh caster data
     // exists; keep the held copy until the fresh one is there.
     const auto fresh=bottleProjection.Casters(frame);
-    size_t added=0;
     for(const auto& held:heldCasters){
         if(result.count>=result.casters.size())break;
         if(!held.body)continue;
         const auto* body=held.body.get();
         if(ProjectionTargets(body)&&std::any_of(fresh.begin(),fresh.end(),[&](const auto& c){return c.body==body;}))continue;
         if(std::any_of(result.casters.begin(),result.casters.begin()+result.count,[&](const auto* c){return c->body==body;}))continue;
-        if((result.origin-body->world.translate).SqrLength()<result.radiusSquared){
+        if((result.origin-body->world.translate).SqrLength()<result.radiusSquared)
             result.casters[result.count++]=&held.caster;
-            ++added;
-        }
-    }
-    if(added){
-        static bool reported=false;
-        if(!reported){
-            reported=true;
-            SKSE::log::info("[DBL-VR-held] First glass shadow kept for an out-of-view bottle");
-        }
-        if(heldCountedFrame!=frame){heldCountedFrame=frame;++heldUsedFrames;}
-        heldMostAtOnce=std::max(heldMostAtOnce,added);
-    }
-    {
-        size_t dropped=0;
-        for(const auto& held:heldCasters){
-            if(!held.body)continue;
-            const auto* body=held.body.get();
-            const bool listed=std::any_of(result.casters.begin(),result.casters.begin()+result.count,[&](const auto* c){return c->body==body;});
-            if(!listed&&(result.origin-body->world.translate).SqrLength()<result.radiusSquared)++dropped;
-        }
-        candidateFrame=frame;candidateCount=result.count;candidateFresh=result.count-added;candidateDropped=dropped;
-        for(size_t i=0;i<result.count;++i)candidateBodies[i]=result.casters[i]->body;
     }
 #endif
     return result;
@@ -1137,44 +1102,12 @@ void PrepareProjectionReceiver(ID3D11DeviceContext* ctx,const RE::BSRenderPass& 
             eligible[count++]=caster;
     }
     if(!count&&!needsTileLight)return;
-#ifdef DBL_SKYRIM_VR
-    bottleProjection.receiverName=pass.geometry?pass.geometry->name.c_str():"?";
-#endif
     bottleProjection.CaptureReceiverLight(ctx,frame,point,candidates.origin,candidates.radiusSquared,pass.geometry->world.translate);
     auto end=std::remove_if(eligible.begin(),eligible.begin()+count,
         [&](const auto* caster){return !bottleProjection.ReceiverReaches(caster->body,frame);});
     bottleProjection.BuildReceiverMask(ctx,frame,mask,{eligible.data(),size_t(end-eligible.begin())});
 }
 
-#ifdef DBL_SKYRIM_VR
-// Test build (ENB report): describe each kind of draw that gets the glass
-// shadow mask, and with VRMaskMainOnly.enable keep it to the main target.
-bool VRReceiverTargetAllowed(ID3D11DeviceContext* ctx,const RE::BSRenderPass& pass){
-    ComPtr<ID3D11RenderTargetView> view;ComPtr<ID3D11DepthStencilView> depthView;
-    ctx->OMGetRenderTargets(1,&view,&depthView);
-    ComPtr<ID3D11Resource> resource;if(view)view->GetResource(&resource);
-    D3D11_TEXTURE2D_DESC desc{};ComPtr<ID3D11Texture2D> texture;
-    if(resource&&SUCCEEDED(resource.As(&texture)))texture->GetDesc(&desc);
-    D3D11_RENDER_TARGET_VIEW_DESC viewDesc{};if(view)view->GetDesc(&viewDesc);
-    D3D11_VIEWPORT vps[4]{};UINT vpCount=4;ctx->RSGetViewports(&vpCount,vps);
-    const auto* data=RE::BSGraphics::Renderer::GetRendererData();
-    const bool isMain=data&&resource&&resource.Get()==data->renderTargets[RE::RENDER_TARGET::kMAIN].texture;
-    const bool fullWidth=vpCount==1&&desc.Width&&UINT(vps[0].Width)==desc.Width;
-    const bool allowed=!vrMaskMainOnly||(isMain&&fullWidth);
-    static std::mutex lock;static std::map<std::string,uint64_t> seen;static int lines=0;
-    const auto key=std::format("main={} target={}x{} format={} array={} dim={} slice={} viewports={} first=[{},{} {}x{}] depth={}",
-        isMain,desc.Width,desc.Height,int(viewDesc.Format),desc.ArraySize,int(viewDesc.ViewDimension),
-        viewDesc.ViewDimension==D3D11_RTV_DIMENSION_TEXTURE2DARRAY?viewDesc.Texture2DArray.FirstArraySlice:0u,
-        vpCount,vps[0].TopLeftX,vps[0].TopLeftY,vps[0].Width,vps[0].Height,bool(depthView));
-    std::scoped_lock guard(lock);
-    if(++seen[key]==1&&lines<24){
-        ++lines;
-        SKSE::log::info("[DBL-VR-enb] glass shadow receiver kind {}: {} pass=0x{:08X} first={} -> {}",
-            seen.size(),key,pass.passEnum,pass.geometry?pass.geometry->name.c_str():"?",allowed?"mask bound":"skipped");
-    }
-    return allowed;
-}
-#endif
 struct BottleReceiverMaskBinding {
     ID3D11DeviceContext* context;
     ComPtr<ID3D11ShaderResourceView> original;
@@ -1230,9 +1163,6 @@ struct BottleReceiverMaskBinding {
                 modified=bottleProjection.ModifiedMask(frame);
                 if(!modified||!affectsDraw())return;
             }
-#ifdef DBL_SKYRIM_VR
-            if(!VRReceiverTargetAllowed(ctx,*pass))return;
-#endif
             original=std::move(mask);
             context->PSSetShaderResources(14,1,&modified);
 #ifdef DBL_SKYRIM_VR
@@ -1399,7 +1329,7 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
         const bool multiple=bool(nearbyProjections[1].body);
 #ifdef DBL_SKYRIM_VR
         const auto llfLights=renderer?LightLimitFixCausticLights(ctx,*g,data):std::nullopt;
-        if(!vrNoCaustics)bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight,
+        bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight,
                                  llfLights?&*llfLights:nullptr);
 #else
         bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight);
@@ -2137,44 +2067,9 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* s,UINT interval,UINT flags) {
                         native.confirmed,bottleProjection.ShadowCount(frame),bottleProjection.CausticCount(frame),status);
     }
     sceneSnapshot.depthLoaned=nativeGlassSnapshot.depthLoaned=false;
-#ifdef DBL_SKYRIM_VR
-    for(const auto& held:heldCasters){
-        if(!held.body)continue;
-        const auto* body=held.body.get();
-        auto state=std::find_if(gapStates.begin(),gapStates.end(),[&](const GapState& g){return g.body==body;});
-        if(state==gapStates.end()){
-            state=std::find_if(gapStates.begin(),gapStates.end(),[](const GapState& g){return !g.body;});
-            if(state==gapStates.end())state=gapStates.begin();
-            *state=GapState{body};
-        }
-        if(bottleProjection.InMask(body,frame)){
-            if(state->lastShadow!=~0ull&&frame-state->lastShadow>1&&frame-state->lastShadow<=11&&gapLines<150){
-                ++gapLines;
-                SKSE::log::info("[DBL-VR-gap] {} glass shadow missing {} frame(s); at the first missing frame: {}",
-                    body->name.c_str(),frame-state->lastShadow-1,state->missing);
-            }
-            state->lastShadow=frame;
-        }else if(state->lastShadow==frame-1){
-            const auto fresh=bottleProjection.Casters(frame);
-            const bool inFresh=std::any_of(fresh.begin(),fresh.end(),[&](const auto& c){return c.body==body;});
-            const bool candidate=candidateFrame==frame&&std::find(candidateBodies.begin(),candidateBodies.begin()+candidateCount,body)!=candidateBodies.begin()+candidateCount;
-            const auto* light=bottleProjection.ReceiverLight(frame);
-            state->missing=fmt::format("nearby={} fresh={} candidate={} candidates={} (fresh {}, in range but left out {}) mask_shadows={} receiver_light={} held_seen={} frames ago",
-                ProjectionTargets(body),inFresh,candidate,candidateFrame==frame?candidateCount:0,candidateFrame==frame?candidateFresh:0,
-                candidateFrame==frame?candidateDropped:0,bottleProjection.ShadowCount(frame),light?"yes":"none",frame-held.seen);
-        }
-    }
-#endif
     SelectNearbyProjections();
 #ifdef DBL_SKYRIM_VR
     PruneHeldCasters();
-    if(++heldWindowFrames>=900){
-        const auto held=std::count_if(heldCasters.begin(),heldCasters.end(),[](const HeldCaster& h){return bool(h.body);});
-        if(held||heldUsedFrames)
-            SKSE::log::info("[DBL-VR-held] last 900 frames: out-of-view glass shadows in {} frames, up to {} at once; {} bottles held",
-                heldUsedFrames,heldMostAtOnce,held);
-        heldWindowFrames=0;heldUsedFrames=0;heldMostAtOnce=0;
-    }
 #endif
     tmdReflections.Reset();
     RefreshIndexedDraw(reinterpret_cast<ID3D11DeviceContext*>(renderer->context));
@@ -2225,7 +2120,7 @@ void setup(RE::BSShader* shader,RE::BSRenderPass* pass,uint32_t flags) {
     if(!pass||!pass->geometry)return;
     setupGeometry=pass->geometry;
 #ifdef DBL_SKYRIM_VR
-    const bool anyCaster=!vrNoGlassShadows&&!vrGlassShadowsOffForENB&&(!bottleProjection.Casters(frame).empty()||HoldingCasters());
+    const bool anyCaster=!vrGlassShadowsOffForENB&&(!bottleProjection.Casters(frame).empty()||HoldingCasters());
 #else
     const bool anyCaster=!bottleProjection.Casters(frame).empty();
 #endif
@@ -2306,38 +2201,21 @@ void install() {
         SKSE::log::info("[DBL-VR] Skyrim VR stereo rendering: immediate path with shared-snapshot refraction; late composition off");
         vrDiagnostics.Install(reinterpret_cast<ID3D11Device*>(data->forwarder),*reinterpret_cast<void***>(data->context));
         vrDiagnostics.enabled=true;
-        vrNoCaustics=std::filesystem::exists(root/"VRNoCaustics.enable");
-        vrNoGlassShadows=std::filesystem::exists(root/"VRNoGlassShadows.enable");
-        vrMaskMainOnly=std::filesystem::exists(root/"VRMaskMainOnly.enable");
-        {
-            HMODULE module{};
-            wchar_t path[MAX_PATH]{};
-            if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                   static_cast<LPCWSTR>(static_cast<void*>(*reinterpret_cast<void***>(data->context))),&module))
-                GetModuleFileNameW(module,path,MAX_PATH);
-            auto name=std::filesystem::path(path).filename().wstring();
-            std::ranges::transform(name,name.begin(),[](wchar_t c){return static_cast<wchar_t>(std::towlower(c));});
-            const bool enb=name.find(L"enb")!=std::wstring::npos||GetModuleHandleW(L"SkyrimVR_ENB.dll");
-            if(enb){
-                vrGlassShadowsOffForENB=!std::filesystem::exists(root/"VRGlassShadowsWithENB.enable");
-                SKSE::log::info("[DBL-VR] ENB detected: see-through glass shadows {}",vrGlassShadowsOffForENB?
-                    "off (they show as a misplaced copy in each eye under ENB; VRGlassShadowsWithENB.enable keeps them on)":
-                    "kept on (VRGlassShadowsWithENB.enable)");
-            }
+#ifdef DBL_SKYRIM_VR
+        HMODULE module{};
+        wchar_t path[MAX_PATH]{};
+        if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+               static_cast<LPCWSTR>(static_cast<void*>(*reinterpret_cast<void***>(data->context))),&module))
+            GetModuleFileNameW(module,path,MAX_PATH);
+        auto name=std::filesystem::path(path).filename().wstring();
+        std::ranges::transform(name,name.begin(),[](wchar_t c){return static_cast<wchar_t>(std::towlower(c));});
+        if(name.find(L"enb")!=std::wstring::npos||GetModuleHandleW(L"SkyrimVR_ENB.dll")){
+            vrGlassShadowsOffForENB=!std::filesystem::exists(root/"VRGlassShadowsWithENB.enable");
+            SKSE::log::info("[DBL-VR] ENB detected: see-through glass shadows {}",vrGlassShadowsOffForENB?
+                "off (they show as a misplaced copy in each eye under ENB; VRGlassShadowsWithENB.enable keeps them on)":
+                "kept on (VRGlassShadowsWithENB.enable)");
         }
-        if(vrMaskMainOnly)SKSE::log::info("[DBL-VR-enb] glass shadows only on draws to the main double-wide target (VRMaskMainOnly.enable)");
-        SKSE::log::info("[DBL-VR-enb] caustics={} glass_shadows={}",vrNoCaustics?"off (VRNoCaustics.enable)":"on",
-            vrNoGlassShadows?"off (VRNoGlassShadows.enable)":"on");
-        auto modulePath=[](HMODULE module){wchar_t path[MAX_PATH]{};if(module)GetModuleFileNameW(module,path,MAX_PATH);return std::filesystem::path(path).string();};
-        HMODULE tableModule{};
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            static_cast<LPCWSTR>(static_cast<void*>(*reinterpret_cast<void***>(data->context))),&tableModule);
-        HMODULE drawModule{};
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            static_cast<LPCWSTR>((*reinterpret_cast<void***>(data->context))[20]),&drawModule);
-        SKSE::log::info("[DBL-VR-enb] d3d11 loaded from '{}'; context table in '{}'; DrawIndexedInstanced in '{}'; enbseries={} d3dcompiler_46e={}",
-            modulePath(GetModuleHandleW(L"d3d11.dll")),modulePath(tableModule),modulePath(drawModule),
-            std::filesystem::exists("enbseries.ini"),GetModuleHandleW(L"d3dcompiler_46e.dll")!=nullptr);
+#endif
     }
     REL::Relocation<uintptr_t> vt{RE::VTABLE_BSLightingShader[0]};
     oldSetup=reinterpret_cast<GeometryFn>(vt.write_vfunc(6,&setup));oldRestore=reinterpret_cast<GeometryFn>(vt.write_vfunc(7,&restore));
