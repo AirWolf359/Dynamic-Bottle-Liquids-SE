@@ -54,6 +54,10 @@ UINT TriShapeIndexCount(const RE::BSTriShape& shape){
 #include "LiquidTextureSlosh.h"
 using nuka::Vec; using nuka::V4;
 const std::filesystem::path root=L"Data/SKSE/Plugins/SkyrimBottlePrototype";
+#ifdef DBL_SKYRIM_VR
+// Test build (ENB report): flag files that switch off one VR pass each.
+bool vrNoCaustics=false,vrNoGlassShadows=false;
+#endif
 #include "VisualValues.h"
 struct Profile { VisualValues visual; float designedFill=0;double designedHeight=0; nuka::Settings settings; V4 color; UINT indices; nuka::Constants distant{};
     float glassOpacity=.40f,nativeFrontGlassOpacity=0,liquidAlphaOverride=0,liquidPointLightScattering=1,liquidInteriorPointLightScattering=1;
@@ -1356,7 +1360,7 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
         const bool multiple=bool(nearbyProjections[1].body);
 #ifdef DBL_SKYRIM_VR
         const auto llfLights=renderer?LightLimitFixCausticLights(ctx,*g,data):std::nullopt;
-        bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight,
+        if(!vrNoCaustics)bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight,
                                  llfLights?&*llfLights:nullptr);
 #else
         bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight);
@@ -2182,7 +2186,7 @@ void setup(RE::BSShader* shader,RE::BSRenderPass* pass,uint32_t flags) {
     if(!pass||!pass->geometry)return;
     setupGeometry=pass->geometry;
 #ifdef DBL_SKYRIM_VR
-    const bool anyCaster=!bottleProjection.Casters(frame).empty()||HoldingCasters();
+    const bool anyCaster=!vrNoGlassShadows&&(!bottleProjection.Casters(frame).empty()||HoldingCasters());
 #else
     const bool anyCaster=!bottleProjection.Casters(frame).empty();
 #endif
@@ -2263,6 +2267,20 @@ void install() {
         SKSE::log::info("[DBL-VR] Skyrim VR stereo rendering: immediate path with shared-snapshot refraction; late composition off");
         vrDiagnostics.Install(reinterpret_cast<ID3D11Device*>(data->forwarder),*reinterpret_cast<void***>(data->context));
         vrDiagnostics.enabled=true;
+        vrNoCaustics=std::filesystem::exists(root/"VRNoCaustics.enable");
+        vrNoGlassShadows=std::filesystem::exists(root/"VRNoGlassShadows.enable");
+        SKSE::log::info("[DBL-VR-enb] caustics={} glass_shadows={}",vrNoCaustics?"off (VRNoCaustics.enable)":"on",
+            vrNoGlassShadows?"off (VRNoGlassShadows.enable)":"on");
+        auto modulePath=[](HMODULE module){wchar_t path[MAX_PATH]{};if(module)GetModuleFileNameW(module,path,MAX_PATH);return std::filesystem::path(path).string();};
+        HMODULE tableModule{};
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            static_cast<LPCWSTR>(static_cast<void*>(*reinterpret_cast<void***>(data->context))),&tableModule);
+        HMODULE drawModule{};
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            static_cast<LPCWSTR>((*reinterpret_cast<void***>(data->context))[20]),&drawModule);
+        SKSE::log::info("[DBL-VR-enb] d3d11 loaded from '{}'; context table in '{}'; DrawIndexedInstanced in '{}'; enbseries={} d3dcompiler_46e={}",
+            modulePath(GetModuleHandleW(L"d3d11.dll")),modulePath(tableModule),modulePath(drawModule),
+            std::filesystem::exists("enbseries.ini"),GetModuleHandleW(L"d3dcompiler_46e.dll")!=nullptr);
     }
     REL::Relocation<uintptr_t> vt{RE::VTABLE_BSLightingShader[0]};
     oldSetup=reinterpret_cast<GeometryFn>(vt.write_vfunc(6,&setup));oldRestore=reinterpret_cast<GeometryFn>(vt.write_vfunc(7,&restore));
