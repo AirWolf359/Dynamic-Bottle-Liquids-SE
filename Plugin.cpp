@@ -1133,6 +1133,9 @@ void PrepareProjectionReceiver(ID3D11DeviceContext* ctx,const RE::BSRenderPass& 
             eligible[count++]=caster;
     }
     if(!count&&!needsTileLight)return;
+#ifdef DBL_SKYRIM_VR
+    bottleProjection.receiverName=pass.geometry?pass.geometry->name.c_str():"?";
+#endif
     bottleProjection.CaptureReceiverLight(ctx,frame,point,candidates.origin,candidates.radiusSquared,pass.geometry->world.translate);
     auto end=std::remove_if(eligible.begin(),eligible.begin()+count,
         [&](const auto* caster){return !bottleProjection.ReceiverReaches(caster->body,frame);});

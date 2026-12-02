@@ -11,6 +11,9 @@ struct BottleProjection {
 
 #include "ProjectionTile.inc"
 
+#ifdef DBL_SKYRIM_VR
+    const char* receiverName=""; // test build
+#endif
     bool HasReceiverLight(uint64_t frame) const { return receiverFrame==frame; }
     const RE::BSLight* ReceiverLight(uint64_t frame) const { return HasReceiverLight(frame)?receiverLight:nullptr; }
     const RE::BSLight* RecentReceiverLight(uint64_t frame) const {
@@ -36,6 +39,16 @@ struct BottleProjection {
             receiverRadiusSquared=radiusSquared;
             receiverAnchor=anchor;
             receiverLight=light;
+#ifdef DBL_SKYRIM_VR
+            static int dumped=0;
+            if(dumped<2){
+                ++dumped;
+                DumpSlice(ctx,"receiver",receiverName,geometry,false,anchor);
+                DumpSlice(ctx,"receiver",receiverName,lighting,true,anchor);
+                SKSE::log::info("[DBL-VR-enb] receiver above: light at [{:.1f} {:.1f} {:.1f}] radius {:.0f}",
+                    origin.x,origin.y,origin.z,std::sqrt(radiusSquared));
+            }
+#endif
         }
     }
 
@@ -332,6 +345,12 @@ struct BottleProjection {
         waiting="Unable to copy the scene inputs";
 #ifdef DBL_SKYRIM_VR
         ProbeBottle(ctx,device.Get(),depth.Get(),nativeFrame,frame);
+        static int bottleDumps=0;
+        if(bottleDumps<2){
+            ++bottleDumps;
+            DumpSlice(ctx,"bottle",body->name.c_str(),nativeWorld,false,body->world.translate);
+            DumpSlice(ctx,"bottle",body->name.c_str(),nativeLights,true,body->world.translate);
+        }
 #endif
         if(!SelectDepthView(device.Get(),depth.Get(),depthDesc))return;
         // Submit unbinds the world DSV before sampling. For a single receiver,
@@ -599,6 +618,31 @@ private:
         if(FAILED(device->CreateBuffer(&d,nullptr,&copy)))return nullptr;
         ctx->CopyResource(copy.Get(),source);
         return copy;
+    }
+    // Test build (ENB report): dump a slice's per-eye world rows and first light registers once.
+    static void DumpSlice(ID3D11DeviceContext* ctx,const char* what,const char* name,const NativeConstantSlice& slice,bool lights,RE::NiPoint3 anchor){
+        if(!slice.buffer)return;
+        ComPtr<ID3D11Device> device;ctx->GetDevice(&device);
+        D3D11_BUFFER_DESC d{};slice.buffer->GetDesc(&d);
+        auto copy=ProbeBuffer(device.Get(),ctx,slice.buffer.Get());
+        if(!copy)return;
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if(FAILED(ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&m)))return;
+        const float* f=reinterpret_cast<const float*>(static_cast<const uint8_t*>(m.pData)+slice.first*16);
+        const UINT available=d.ByteWidth/16>slice.first?d.ByteWidth/16-slice.first:0;
+        const auto reg=[&](UINT r){return r<available?std::format("[{:.3f} {:.3f} {:.3f} {:.3f}]",f[r*4],f[r*4+1],f[r*4+2],f[r*4+3]):std::string("[n/a]");};
+        std::string text;
+        if(!lights){
+            text=std::format("eye0 rows {} {} {}; eye1 rows {} {} {}; eye0 translation [{:.2f} {:.2f} {:.2f}] eye1 translation [{:.2f} {:.2f} {:.2f}]",
+                reg(0),reg(1),reg(2),reg(3),reg(4),reg(5),
+                available>2?f[3]:0.f,available>2?f[7]:0.f,available>2?f[11]:0.f,available>5?f[15]:0.f,available>5?f[19]:0.f,available>5?f[23]:0.f);
+        }else{
+            for(UINT r=0;r<std::min<UINT>(available,49);++r)
+                if(f[r*4]||f[r*4+1]||f[r*4+2]||f[r*4+3])text+=std::format(" c{}={}",r,reg(r));
+        }
+        ctx->Unmap(copy.Get(),0);
+        SKSE::log::info("[DBL-VR-enb] {} {} on {}: buffer {} bytes, first {} count {}, anchor [{:.1f} {:.1f} {:.1f}]: {}",
+            what,lights?"PS cb2":"VS cb2",name,d.ByteWidth,slice.first,slice.count,anchor.x,anchor.y,anchor.z,text);
     }
     void ProbeMask(ID3D11DeviceContext* ctx,ID3D11Device* device,ID3D11Texture2D* depth,const NativeConstantSlice& cam,uint64_t now){
         if(probe.state!=0||probe.attempts>=20)return;
