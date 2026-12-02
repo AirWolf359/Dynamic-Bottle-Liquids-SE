@@ -838,6 +838,46 @@ bool ProjectionTargets(const RE::BSGeometry* body){
         [body](const NearbyProjection& entry){return entry.body.get()==body;});
 }
 
+#ifdef DBL_SKYRIM_VR
+// The game stops drawing a bottle that is out of view, so it leaves the nearby
+// list and its glass shadow vanishes, also where the shadow itself is in view,
+// and returns a frame late. Keep the last caster data of recently seen bottles
+// while they stay in the world and the player stays near. The shadow uses the
+// bottle's live pose; the liquid state is the last one drawn.
+struct HeldCaster {
+    RE::NiPointer<RE::BSGeometry> body;
+    BottleProjection::Caster caster{};
+    uint64_t seen=0;
+    float distance{};
+};
+std::array<HeldCaster,BottleProjection::maxPerFrame*2> heldCasters;
+float PlayerDistance(const RE::BSGeometry& g){
+    auto* player=RE::PlayerCharacter::GetSingleton();
+    return player?(player->GetPosition()-g.world.translate).Length():0.f;
+}
+void HoldCaster(const RE::BSGeometry* g,const BottleProjection::Constants& data){
+    auto slot=std::find_if(heldCasters.begin(),heldCasters.end(),[&](const HeldCaster& h){return h.body.get()==g;});
+    if(slot==heldCasters.end())slot=std::min_element(heldCasters.begin(),heldCasters.end(),
+        [](const HeldCaster& a,const HeldCaster& b){return (a.body?a.seen+1:0)<(b.body?b.seen+1:0);});
+    slot->body.reset(const_cast<RE::BSGeometry*>(g));
+    slot->caster={g,data,nullptr};
+    slot->seen=frame;
+    slot->distance=PlayerDistance(*g);
+}
+void PruneHeldCasters(){
+    for(auto& held:heldCasters){
+        if(!held.body)continue;
+        if(!held.body->parent||frame-held.seen>3600||PlayerDistance(*held.body)>held.distance*1.25f+100.f)held=HeldCaster{};
+    }
+}
+bool HoldingCasters(){
+    return std::any_of(heldCasters.begin(),heldCasters.end(),[](const HeldCaster& h){return h.body&&!ProjectionTargets(h.body.get());});
+}
+// Test build: how often out-of-view bottles cast a glass shadow.
+uint64_t heldCountedFrame=~0ull,heldUsedFrames{},heldWindowFrames{};
+size_t heldMostAtOnce{};
+#endif
+
 bool UsesNativeOpaqueShadow(const RE::BSGeometry* body){
     if(!body)return false;
     const auto* ownerProfile=FindBottleProfile(profiles,body->name.c_str());
@@ -980,8 +1020,8 @@ struct PreferredReceiverLight {
             if(candidate==chosen)chosenScore=std::max(chosenScore,value);
         }
     }
-    const RE::BSLight* For(uint64_t now) const {
-        return noteFrame!=~0ull&&noteFrame+4>=now?chosen:nullptr;
+    const RE::BSLight* For(uint64_t now,bool holding) const {
+        return noteFrame!=~0ull&&(noteFrame+4>=now||holding)?chosen:nullptr;
     }
 } preferredReceiver;
 #endif
@@ -992,7 +1032,7 @@ const RE::BSLight* ProjectionReceiverLight(const RE::BSRenderPass& pass){
         return light&&std::find(pass.sceneLights,pass.sceneLights+pass.numLights,light)!=pass.sceneLights+pass.numLights;
     };
 #ifdef DBL_SKYRIM_VR
-    if(const auto* preferred=preferredReceiver.For(frame))return onPass(preferred)?preferred:nullptr;
+    if(const auto* preferred=preferredReceiver.For(frame,HoldingCasters()))return onPass(preferred)?preferred:nullptr;
 #endif
     if(const auto* recent=bottleProjection.RecentReceiverLight(frame);onPass(recent)&&recent->pointLight&&recent->light)return recent;
     if(bottleProjection.HasReceiverLight(frame))return nullptr;
@@ -1029,6 +1069,28 @@ ProjectionReceiverCandidates FindProjectionReceiverCandidates(const RE::BSLight&
         if((result.origin-caster.body->world.translate).SqrLength()<result.radiusSquared)
             result.casters[result.count++]=&caster;
     }
+#ifdef DBL_SKYRIM_VR
+    size_t added=0;
+    for(const auto& held:heldCasters){
+        if(result.count>=result.casters.size())break;
+        if(!held.body||ProjectionTargets(held.body.get()))continue;
+        const auto* body=held.body.get();
+        if(std::any_of(result.casters.begin(),result.casters.begin()+result.count,[&](const auto* c){return c->body==body;}))continue;
+        if((result.origin-body->world.translate).SqrLength()<result.radiusSquared){
+            result.casters[result.count++]=&held.caster;
+            ++added;
+        }
+    }
+    if(added){
+        static bool reported=false;
+        if(!reported){
+            reported=true;
+            SKSE::log::info("[DBL-VR-held] First glass shadow kept for an out-of-view bottle");
+        }
+        if(heldCountedFrame!=frame){heldCountedFrame=frame;++heldUsedFrames;}
+        heldMostAtOnce=std::max(heldMostAtOnce,added);
+    }
+#endif
     return result;
 }
 
@@ -1229,6 +1291,7 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
     bottleProjection.RememberCaster(g,frame,data,point);
 #ifdef DBL_SKYRIM_VR
     preferredReceiver.Note(*g,frame);
+    HoldCaster(g,data);
 #endif
 #ifdef DBL_DEVELOPMENT
     TraceMedieval(g,"caster-registered");
@@ -2010,6 +2073,16 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* s,UINT interval,UINT flags) {
     }
     sceneSnapshot.depthLoaned=nativeGlassSnapshot.depthLoaned=false;
     SelectNearbyProjections();
+#ifdef DBL_SKYRIM_VR
+    PruneHeldCasters();
+    if(++heldWindowFrames>=900){
+        const auto held=std::count_if(heldCasters.begin(),heldCasters.end(),[](const HeldCaster& h){return bool(h.body);});
+        if(held||heldUsedFrames)
+            SKSE::log::info("[DBL-VR-held] last 900 frames: out-of-view glass shadows in {} frames, up to {} at once; {} bottles held",
+                heldUsedFrames,heldMostAtOnce,held);
+        heldWindowFrames=0;heldUsedFrames=0;heldMostAtOnce=0;
+    }
+#endif
     tmdReflections.Reset();
     RefreshIndexedDraw(reinterpret_cast<ID3D11DeviceContext*>(renderer->context));
     ++frame;
@@ -2058,7 +2131,12 @@ void setup(RE::BSShader* shader,RE::BSRenderPass* pass,uint32_t flags) {
     dblui::CPUCost hooks(dblui::CPUStage::Hooks);
     if(!pass||!pass->geometry)return;
     setupGeometry=pass->geometry;
-    if(!bottleProjection.Casters(frame).empty()&&pass->numLights&&pass->sceneLights&&
+#ifdef DBL_SKYRIM_VR
+    const bool anyCaster=!bottleProjection.Casters(frame).empty()||HoldingCasters();
+#else
+    const bool anyCaster=!bottleProjection.Casters(frame).empty();
+#endif
+    if(anyCaster&&pass->numLights&&pass->sceneLights&&
        !SkipProjectionForNoShadow(*pass,WorldProjectionLights()))projectionReceiverPass=pass;
     if(pass->geometry->name=="Reflection"&&pass->geometry->parent){
         for(const auto& child:pass->geometry->parent->GetChildren()){
@@ -2272,6 +2350,9 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
         if(m->type==SKSE::MessagingInterface::kPreLoadGame||m->type==SKSE::MessagingInterface::kNewGame){
             selectedGeometry.reset();selectedVisual.reset();selectedName.clear();instances.clear();
             nearbyProjections={};bottleProjection.Reset();
+#ifdef DBL_SKYRIM_VR
+            heldCasters={};
+#endif
             projectionLightFrame={};
             bubbleBudgetFrame=~0ull;grabbedBottleRoot.reset();active=nullptr;profile=nullptr;opticalBuffers.reset();
         }
