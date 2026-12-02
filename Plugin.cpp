@@ -56,7 +56,7 @@ using nuka::Vec; using nuka::V4;
 const std::filesystem::path root=L"Data/SKSE/Plugins/SkyrimBottlePrototype";
 #ifdef DBL_SKYRIM_VR
 // Test build (ENB report): flag files that switch off one VR pass each.
-bool vrNoCaustics=false,vrNoGlassShadows=false;
+bool vrNoCaustics=false,vrNoGlassShadows=false,vrMaskMainOnly=false;
 #endif
 #include "VisualValues.h"
 struct Profile { VisualValues visual; float designedFill=0;double designedHeight=0; nuka::Settings settings; V4 color; UINT indices; nuka::Constants distant{};
@@ -1139,6 +1139,35 @@ void PrepareProjectionReceiver(ID3D11DeviceContext* ctx,const RE::BSRenderPass& 
     bottleProjection.BuildReceiverMask(ctx,frame,mask,{eligible.data(),size_t(end-eligible.begin())});
 }
 
+#ifdef DBL_SKYRIM_VR
+// Test build (ENB report): describe each kind of draw that gets the glass
+// shadow mask, and with VRMaskMainOnly.enable keep it to the main target.
+bool VRReceiverTargetAllowed(ID3D11DeviceContext* ctx,const RE::BSRenderPass& pass){
+    ComPtr<ID3D11RenderTargetView> view;ComPtr<ID3D11DepthStencilView> depthView;
+    ctx->OMGetRenderTargets(1,&view,&depthView);
+    ComPtr<ID3D11Resource> resource;if(view)view->GetResource(&resource);
+    D3D11_TEXTURE2D_DESC desc{};ComPtr<ID3D11Texture2D> texture;
+    if(resource&&SUCCEEDED(resource.As(&texture)))texture->GetDesc(&desc);
+    D3D11_RENDER_TARGET_VIEW_DESC viewDesc{};if(view)view->GetDesc(&viewDesc);
+    D3D11_VIEWPORT vps[4]{};UINT vpCount=4;ctx->RSGetViewports(&vpCount,vps);
+    const auto* data=RE::BSGraphics::Renderer::GetRendererData();
+    const bool isMain=data&&resource&&resource.Get()==data->renderTargets[RE::RENDER_TARGET::kMAIN].texture;
+    const bool fullWidth=vpCount==1&&desc.Width&&UINT(vps[0].Width)==desc.Width;
+    const bool allowed=!vrMaskMainOnly||(isMain&&fullWidth);
+    static std::mutex lock;static std::map<std::string,uint64_t> seen;static int lines=0;
+    const auto key=std::format("main={} target={}x{} format={} array={} dim={} slice={} viewports={} first=[{},{} {}x{}] depth={}",
+        isMain,desc.Width,desc.Height,int(viewDesc.Format),desc.ArraySize,int(viewDesc.ViewDimension),
+        viewDesc.ViewDimension==D3D11_RTV_DIMENSION_TEXTURE2DARRAY?viewDesc.Texture2DArray.FirstArraySlice:0u,
+        vpCount,vps[0].TopLeftX,vps[0].TopLeftY,vps[0].Width,vps[0].Height,bool(depthView));
+    std::scoped_lock guard(lock);
+    if(++seen[key]==1&&lines<24){
+        ++lines;
+        SKSE::log::info("[DBL-VR-enb] glass shadow receiver kind {}: {} pass=0x{:08X} first={} -> {}",
+            seen.size(),key,pass.passEnum,pass.geometry?pass.geometry->name.c_str():"?",allowed?"mask bound":"skipped");
+    }
+    return allowed;
+}
+#endif
 struct BottleReceiverMaskBinding {
     ID3D11DeviceContext* context;
     ComPtr<ID3D11ShaderResourceView> original;
@@ -1194,6 +1223,9 @@ struct BottleReceiverMaskBinding {
                 modified=bottleProjection.ModifiedMask(frame);
                 if(!modified||!affectsDraw())return;
             }
+#ifdef DBL_SKYRIM_VR
+            if(!VRReceiverTargetAllowed(ctx,*pass))return;
+#endif
             original=std::move(mask);
             context->PSSetShaderResources(14,1,&modified);
 #ifdef DBL_SKYRIM_VR
@@ -2269,6 +2301,8 @@ void install() {
         vrDiagnostics.enabled=true;
         vrNoCaustics=std::filesystem::exists(root/"VRNoCaustics.enable");
         vrNoGlassShadows=std::filesystem::exists(root/"VRNoGlassShadows.enable");
+        vrMaskMainOnly=std::filesystem::exists(root/"VRMaskMainOnly.enable");
+        if(vrMaskMainOnly)SKSE::log::info("[DBL-VR-enb] glass shadows only on draws to the main double-wide target (VRMaskMainOnly.enable)");
         SKSE::log::info("[DBL-VR-enb] caustics={} glass_shadows={}",vrNoCaustics?"off (VRNoCaustics.enable)":"on",
             vrNoGlassShadows?"off (VRNoGlassShadows.enable)":"on");
         auto modulePath=[](HMODULE module){wchar_t path[MAX_PATH]{};if(module)GetModuleFileNameW(module,path,MAX_PATH);return std::filesystem::path(path).string();};
