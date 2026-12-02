@@ -1065,8 +1065,6 @@ struct ProjectionReceiverCandidates {
 // The bottles that got a glass shadow in a recent frame, to keep the choice steady.
 std::array<const RE::BSGeometry*,BottleProjection::maxPerFrame> shadowedBodies{},previousShadowedBodies{};
 uint64_t shadowedFrame=~0ull;
-// Test build: how often more than six compete, and how often the six change.
-uint64_t sixCountedFrame=~0ull,sixWindowFrames{},sixCrowdedFrames{},sixEntries{};
 #endif
 
 ProjectionReceiverCandidates FindProjectionReceiverCandidates(const RE::BSLight& point){
@@ -1119,12 +1117,6 @@ ProjectionReceiverCandidates FindProjectionReceiverCandidates(const RE::BSLight&
     for(size_t i=0;i<keep;++i){
         result.casters[result.count++]=pool[i].caster;
         shadowedBodies[i]=pool[i].caster->body;
-    }
-    if(sixCountedFrame!=frame){
-        sixCountedFrame=frame;
-        if(pooled>keep)++sixCrowdedFrames;
-        for(size_t i=0;i<keep;++i)
-            if(std::find(previousShadowedBodies.begin(),previousShadowedBodies.end(),shadowedBodies[i])==previousShadowedBodies.end())++sixEntries;
     }
 #else
     for(const auto& caster:bottleProjection.Casters(frame)){
@@ -2117,12 +2109,6 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* s,UINT interval,UINT flags) {
     SelectNearbyProjections();
 #ifdef DBL_SKYRIM_VR
     PruneHeldCasters();
-    if(++sixWindowFrames>=900){
-        if(sixCrowdedFrames||sixEntries)
-            SKSE::log::info("[DBL-VR-six] last 900 frames: more than six glass shadows wanted in {} frames; bottles entering the six: {}",
-                sixCrowdedFrames,sixEntries);
-        sixWindowFrames=sixCrowdedFrames=sixEntries=0;
-    }
 #endif
     tmdReflections.Reset();
     RefreshIndexedDraw(reinterpret_cast<ID3D11DeviceContext*>(renderer->context));
