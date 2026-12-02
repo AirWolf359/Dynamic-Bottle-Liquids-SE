@@ -871,7 +871,7 @@ void PruneHeldCasters(){
     }
 }
 bool HoldingCasters(){
-    return std::any_of(heldCasters.begin(),heldCasters.end(),[](const HeldCaster& h){return h.body&&!ProjectionTargets(h.body.get());});
+    return std::any_of(heldCasters.begin(),heldCasters.end(),[](const HeldCaster& h){return bool(h.body);});
 }
 // Test build: how often out-of-view bottles cast a glass shadow.
 uint64_t heldCountedFrame=~0ull,heldUsedFrames{},heldWindowFrames{};
@@ -1070,11 +1070,15 @@ ProjectionReceiverCandidates FindProjectionReceiverCandidates(const RE::BSLight&
             result.casters[result.count++]=&caster;
     }
 #ifdef DBL_SKYRIM_VR
+    // A bottle back in view is nearby a frame before its fresh caster data
+    // exists; keep the held copy until the fresh one is there.
+    const auto fresh=bottleProjection.Casters(frame);
     size_t added=0;
     for(const auto& held:heldCasters){
         if(result.count>=result.casters.size())break;
-        if(!held.body||ProjectionTargets(held.body.get()))continue;
+        if(!held.body)continue;
         const auto* body=held.body.get();
+        if(ProjectionTargets(body)&&std::any_of(fresh.begin(),fresh.end(),[&](const auto& c){return c.body==body;}))continue;
         if(std::any_of(result.casters.begin(),result.casters.begin()+result.count,[&](const auto* c){return c->body==body;}))continue;
         if((result.origin-body->world.translate).SqrLength()<result.radiusSquared){
             result.casters[result.count++]=&held.caster;
