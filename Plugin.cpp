@@ -992,7 +992,7 @@ struct PreferredReceiverLight {
         }
     }
     const RE::BSLight* For(uint64_t now) const {
-        return noteFrame!=~0ull&&noteFrame+2>=now?chosen:nullptr;
+        return noteFrame!=~0ull&&noteFrame+4>=now?chosen:nullptr;
     }
 } preferredReceiver;
 #endif
