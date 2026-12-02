@@ -937,24 +937,42 @@ const RE::BSLight* SingleProjectionPointLight(const RE::BSRenderPass& pass){
 // hearth's glass shadow fell back to the game's own. Prefer the shadowed light
 // that lights the bottles most, chosen from the previous frame's bottle draws.
 struct PreferredReceiverLight {
-    uint64_t noteFrame=~0ull,lastFrame=~0ull;
-    const RE::BSLight* light{};const RE::BSLight* lastLight{};
-    float score{},lastScore{};
-    const RE::BSLight* reported{};
-    int lines{};
+    // Another light must stay clearly brighter, or the chosen one stay unseen,
+    // for this many frames before the choice changes; brief changes in a
+    // bottle's light list otherwise made the shadow pop.
+    static constexpr int hold=45;
+    uint64_t noteFrame=~0ull;
+    const RE::BSLight* best{};const RE::BSLight* chosen{};const RE::BSLight* challenger{};
+    float bestScore{},chosenScore{};
+    int missing{},challengerFrames{},lines{};
+    void Roll(){
+        const auto* before=chosen;
+        if(!chosen)chosen=best;
+        else if(chosenScore<=0){
+            if(++missing>=hold){chosen=best;missing=0;}
+        }else{
+            missing=0;
+            if(best&&best!=chosen&&bestScore>chosenScore*1.25f){
+                if(best==challenger)++challengerFrames;else{challenger=best;challengerFrames=1;}
+                if(challengerFrames>=hold){chosen=best;challengerFrames=0;}
+            }else challengerFrames=0;
+        }
+        if(chosen!=before&&lines<100){
+            ++lines;
+            const float score=chosen==best?bestScore:0;
+            if(chosen&&chosen->light){
+                const auto& p=chosen->light->world.translate;
+                SKSE::log::info("[DBL-VR-receiver] Preferred shadow light: [{:.0f} {:.0f} {:.0f}] radius {:.0f} score {:.3f}",
+                    p.x,p.y,p.z,chosen->light->GetLightRuntimeData().radius.x,score);
+            }else SKSE::log::info("[DBL-VR-receiver] Preferred shadow light: none");
+        }
+        best=nullptr;bestScore=chosenScore=0;
+    }
     void Note(const RE::BSGeometry& g,uint64_t now){
         if(!active||!active->sceneLights||active->numLights<2)return;
         if(noteFrame!=now){
-            lastFrame=noteFrame;lastLight=light;lastScore=score;
-            noteFrame=now;light=nullptr;score=0;
-            if(lastLight!=reported&&lines<100){
-                reported=lastLight;++lines;
-                if(lastLight&&lastLight->light){
-                    const auto& p=lastLight->light->world.translate;
-                    SKSE::log::info("[DBL-VR-receiver] Preferred shadow light: [{:.0f} {:.0f} {:.0f}] radius {:.0f} score {:.3f}",
-                        p.x,p.y,p.z,lastLight->light->GetLightRuntimeData().radius.x,lastScore);
-                }else SKSE::log::info("[DBL-VR-receiver] Preferred shadow light: none");
-            }
+            if(noteFrame!=~0ull)Roll();
+            noteFrame=now;
         }
         const UINT shadowCount=std::min<UINT>(static_cast<uint8_t>(active->unk20),active->numLights-1u);
         for(UINT i=1;i<=shadowCount;++i){
@@ -969,13 +987,12 @@ struct PreferredReceiverLight {
                                    runtime.fade*candidate->lodDimmer;
             const float q=distance/radius;
             const float value=brightness*(1-q*q);
-            if(value>score){score=value;light=candidate;}
+            if(value>bestScore){bestScore=value;best=candidate;}
+            if(candidate==chosen)chosenScore=std::max(chosenScore,value);
         }
     }
     const RE::BSLight* For(uint64_t now) const {
-        if(noteFrame+1==now)return light;
-        if(noteFrame==now&&lastFrame+1==now)return lastLight;
-        return nullptr;
+        return noteFrame!=~0ull&&noteFrame+2>=now?chosen:nullptr;
     }
 } preferredReceiver;
 #endif
@@ -1075,8 +1092,30 @@ struct ReceiverFrameTrace {
             SKSE::log::info("[DBL-VR-receiver] last 900 frames: see-through shadow applied in {}, missing in {}",framesWith,framesWithout);
             framesWith=framesWithout=0;
         }
+        // Per bottle: frames nearby, frames with a glass shadow, distance from the light.
+        for(const auto& nearby:nearbyProjections){
+            const auto* body=nearby.body.get();
+            if(!body)continue;
+            auto found=std::find_if(bottleStats.begin(),bottleStats.end(),[&](const auto& b){return b.name==body->name.c_str();});
+            if(found==bottleStats.end()){bottleStats.push_back({body->name.c_str()});found=bottleStats.end()-1;}
+            ++found->nearby;
+            if(bottleProjection.InMask(body,frame))++found->shadowed;
+            if(light&&light->light){
+                found->distance+=(light->light->world.translate-body->world.translate).Length();
+                found->radius+=light->light->GetLightRuntimeData().radius.x;
+                ++found->lit;
+            }
+        }
+        if(framesWith+framesWithout==0&&!bottleStats.empty()){
+            for(const auto& b:bottleStats)
+                SKSE::log::info("[DBL-VR-receiver]   {}: glass shadow in {} of {} frames nearby; average distance from the shadow light {:.0f} (radius {:.0f})",
+                    b.name,b.shadowed,b.nearby,b.lit?b.distance/b.lit:0.f,b.lit?b.radius/b.lit:0.f);
+            bottleStats.clear();
+        }
         misses={};bound=0;
     }
+    struct BottleStat { std::string name; uint32_t nearby{},shadowed{},lit{}; double distance{},radius{}; };
+    std::vector<BottleStat> bottleStats;
 } receiverTrace;
 #define DBL_RECEIVER_MISS(m) do{receiverTrace.misses[ReceiverFrameTrace::m]++;return;}while(0)
 #else

@@ -43,6 +43,14 @@ struct BottleProjection {
         return std::max(CausticCount(frame),ShadowCount(frame));
     }
     size_t ShadowCount(uint64_t frame) const { return maskFrame==frame?maskCount:0; }
+#ifdef DBL_SKYRIM_VR
+    // Test build: the bottles whose glass shadow went into this frame's mask.
+    std::array<const RE::BSGeometry*,maxPerFrame> maskBodies{};
+    bool InMask(const RE::BSGeometry* body,uint64_t frame) const {
+        const auto count=ShadowCount(frame);
+        return std::find(maskBodies.begin(),maskBodies.begin()+count,body)!=maskBodies.begin()+count;
+    }
+#endif
     size_t CausticCount(uint64_t frame) const { return submittedFrame==frame?submittedCount:0; }
     std::string_view Status(uint64_t frame) const {
         if(Count(frame))return "Projection drawn on the world scene";
@@ -216,6 +224,9 @@ struct BottleProjection {
             }
             ctx->UpdateSubresource(relativeCaster.Get(),0,nullptr,relative,0,0);
             Submit(ctx,privateMask.rt.Get(),true,caster->body,frame);
+#ifdef DBL_SKYRIM_VR
+            maskBodies[maskCount]=caster->body;
+#endif
             ++maskCount;
         }
     }
