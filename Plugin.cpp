@@ -876,6 +876,13 @@ bool HoldingCasters(){
 // Test build: how often out-of-view bottles cast a glass shadow.
 uint64_t heldCountedFrame=~0ull,heldUsedFrames{},heldWindowFrames{};
 size_t heldMostAtOnce{};
+// Test build: the last candidate list of the frame, to explain shadow gaps.
+uint64_t candidateFrame=~0ull;
+std::array<const RE::BSGeometry*,BottleProjection::maxPerFrame> candidateBodies{};
+size_t candidateCount{},candidateFresh{},candidateDropped{};
+struct GapState { const RE::BSGeometry* body{}; uint64_t lastShadow=~0ull; std::string missing; };
+std::array<GapState,BottleProjection::maxPerFrame*2> gapStates;
+int gapLines{};
 #endif
 
 bool UsesNativeOpaqueShadow(const RE::BSGeometry* body){
@@ -1093,6 +1100,17 @@ ProjectionReceiverCandidates FindProjectionReceiverCandidates(const RE::BSLight&
         }
         if(heldCountedFrame!=frame){heldCountedFrame=frame;++heldUsedFrames;}
         heldMostAtOnce=std::max(heldMostAtOnce,added);
+    }
+    {
+        size_t dropped=0;
+        for(const auto& held:heldCasters){
+            if(!held.body)continue;
+            const auto* body=held.body.get();
+            const bool listed=std::any_of(result.casters.begin(),result.casters.begin()+result.count,[&](const auto* c){return c->body==body;});
+            if(!listed&&(result.origin-body->world.translate).SqrLength()<result.radiusSquared)++dropped;
+        }
+        candidateFrame=frame;candidateCount=result.count;candidateFresh=result.count-added;candidateDropped=dropped;
+        for(size_t i=0;i<result.count;++i)candidateBodies[i]=result.casters[i]->body;
     }
 #endif
     return result;
@@ -2076,6 +2094,34 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* s,UINT interval,UINT flags) {
                         native.confirmed,bottleProjection.ShadowCount(frame),bottleProjection.CausticCount(frame),status);
     }
     sceneSnapshot.depthLoaned=nativeGlassSnapshot.depthLoaned=false;
+#ifdef DBL_SKYRIM_VR
+    for(const auto& held:heldCasters){
+        if(!held.body)continue;
+        const auto* body=held.body.get();
+        auto state=std::find_if(gapStates.begin(),gapStates.end(),[&](const GapState& g){return g.body==body;});
+        if(state==gapStates.end()){
+            state=std::find_if(gapStates.begin(),gapStates.end(),[](const GapState& g){return !g.body;});
+            if(state==gapStates.end())state=gapStates.begin();
+            *state=GapState{body};
+        }
+        if(bottleProjection.InMask(body,frame)){
+            if(state->lastShadow!=~0ull&&frame-state->lastShadow>1&&frame-state->lastShadow<=11&&gapLines<150){
+                ++gapLines;
+                SKSE::log::info("[DBL-VR-gap] {} glass shadow missing {} frame(s); at the first missing frame: {}",
+                    body->name.c_str(),frame-state->lastShadow-1,state->missing);
+            }
+            state->lastShadow=frame;
+        }else if(state->lastShadow==frame-1){
+            const auto fresh=bottleProjection.Casters(frame);
+            const bool inFresh=std::any_of(fresh.begin(),fresh.end(),[&](const auto& c){return c.body==body;});
+            const bool candidate=candidateFrame==frame&&std::find(candidateBodies.begin(),candidateBodies.begin()+candidateCount,body)!=candidateBodies.begin()+candidateCount;
+            const auto* light=bottleProjection.ReceiverLight(frame);
+            state->missing=fmt::format("nearby={} fresh={} candidate={} candidates={} (fresh {}, in range but left out {}) mask_shadows={} receiver_light={} held_seen={} frames ago",
+                ProjectionTargets(body),inFresh,candidate,candidateFrame==frame?candidateCount:0,candidateFrame==frame?candidateFresh:0,
+                candidateFrame==frame?candidateDropped:0,bottleProjection.ShadowCount(frame),light?"yes":"none",frame-held.seen);
+        }
+    }
+#endif
     SelectNearbyProjections();
 #ifdef DBL_SKYRIM_VR
     PruneHeldCasters();
