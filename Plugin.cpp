@@ -933,20 +933,18 @@ const RE::BSLight* SingleProjectionPointLight(const RE::BSRenderPass& pass){
 
 #ifdef DBL_SKYRIM_VR
 // The see-through shadow covers one light a frame. Taking whichever light the
-// first receiver lists let a dim room-wide light replace the hearth, so the
-// hearth's glass shadow fell back to the game's own. Prefer the shadowed light
-// that lights the bottles most, chosen from the previous frame's bottle draws.
+// first receiver lists let a dim room-wide light replace the hearth. Prefer the
+// shadowed light that lights the bottles most, from the previous frame's bottle
+// draws. Another light must stay clearly brighter, or the chosen one stay
+// unseen, for hold frames before the choice changes, so brief changes such as
+// lightning do not make the shadow pop.
 struct PreferredReceiverLight {
-    // Another light must stay clearly brighter, or the chosen one stay unseen,
-    // for this many frames before the choice changes; brief changes in a
-    // bottle's light list otherwise made the shadow pop.
     static constexpr int hold=45;
     uint64_t noteFrame=~0ull;
     const RE::BSLight* best{};const RE::BSLight* chosen{};const RE::BSLight* challenger{};
     float bestScore{},chosenScore{};
-    int missing{},challengerFrames{},lines{};
+    int missing{},challengerFrames{};
     void Roll(){
-        const auto* before=chosen;
         if(!chosen)chosen=best;
         else if(chosenScore<=0){
             if(++missing>=hold){chosen=best;missing=0;}
@@ -956,15 +954,6 @@ struct PreferredReceiverLight {
                 if(best==challenger)++challengerFrames;else{challenger=best;challengerFrames=1;}
                 if(challengerFrames>=hold){chosen=best;challengerFrames=0;}
             }else challengerFrames=0;
-        }
-        if(chosen!=before&&lines<100){
-            ++lines;
-            const float score=chosen==best?bestScore:0;
-            if(chosen&&chosen->light){
-                const auto& p=chosen->light->world.translate;
-                SKSE::log::info("[DBL-VR-receiver] Preferred shadow light: [{:.0f} {:.0f} {:.0f}] radius {:.0f} score {:.3f}",
-                    p.x,p.y,p.z,chosen->light->GetLightRuntimeData().radius.x,score);
-            }else SKSE::log::info("[DBL-VR-receiver] Preferred shadow light: none");
         }
         best=nullptr;bestScore=chosenScore=0;
     }
@@ -1062,73 +1051,11 @@ void PrepareProjectionReceiver(ID3D11DeviceContext* ctx,const RE::BSRenderPass& 
     bottleProjection.BuildReceiverMask(ctx,frame,mask,{eligible.data(),size_t(end-eligible.begin())});
 }
 
-#ifdef DBL_SKYRIM_VR
-// Test build: each frame's see-through shadow outcome, logged when it changes.
-// VRReceiverOff.enable turns the see-through shadow off to show the game's own.
-bool vrReceiverOff=false;
-struct ReceiverFrameTrace {
-    enum Miss { NoLight,NoCandidates,NoEngineMask,BadMask,Blended,NotBuilt,NotLit,Count };
-    std::array<uint32_t,Count> misses{};
-    uint32_t bound{};
-    std::string last;
-    int lines{};
-    uint64_t framesWith{},framesWithout{};
-    void Report(uint64_t frame){
-        const auto* light=bottleProjection.ReceiverLight(frame);
-        const auto shadows=bottleProjection.ShadowCount(frame);
-        bound?++framesWith:++framesWithout;
-        std::string where="none";
-        if(light&&light->light){
-            const auto& p=light->light->world.translate;
-            where=fmt::format("[{:.0f} {:.0f} {:.0f}] radius {:.0f}",p.x,p.y,p.z,light->light->GetLightRuntimeData().radius.x);
-        }
-        const auto key=fmt::format("light={} bottle_shadows={} applied={}",where,shadows,bound>0);
-        if(key!=last&&lines<300){
-            last=key;++lines;
-            SKSE::log::info("[DBL-VR-receiver] frame {}: {} receivers={} misses: no_light={} no_candidates={} no_engine_mask={} bad_mask={} blended={} not_built={} not_lit={}",
-                frame,key,bound,misses[NoLight],misses[NoCandidates],misses[NoEngineMask],misses[BadMask],misses[Blended],misses[NotBuilt],misses[NotLit]);
-        }
-        if(framesWith+framesWithout>=900){
-            SKSE::log::info("[DBL-VR-receiver] last 900 frames: see-through shadow applied in {}, missing in {}",framesWith,framesWithout);
-            framesWith=framesWithout=0;
-        }
-        // Per bottle: frames nearby, frames with a glass shadow, distance from the light.
-        for(const auto& nearby:nearbyProjections){
-            const auto* body=nearby.body.get();
-            if(!body)continue;
-            auto found=std::find_if(bottleStats.begin(),bottleStats.end(),[&](const auto& b){return b.name==body->name.c_str();});
-            if(found==bottleStats.end()){bottleStats.push_back({body->name.c_str()});found=bottleStats.end()-1;}
-            ++found->nearby;
-            if(bottleProjection.InMask(body,frame))++found->shadowed;
-            if(light&&light->light){
-                found->distance+=(light->light->world.translate-body->world.translate).Length();
-                found->radius+=light->light->GetLightRuntimeData().radius.x;
-                ++found->lit;
-            }
-        }
-        if(framesWith+framesWithout==0&&!bottleStats.empty()){
-            for(const auto& b:bottleStats)
-                SKSE::log::info("[DBL-VR-receiver]   {}: glass shadow in {} of {} frames nearby; average distance from the shadow light {:.0f} (radius {:.0f})",
-                    b.name,b.shadowed,b.nearby,b.lit?b.distance/b.lit:0.f,b.lit?b.radius/b.lit:0.f);
-            bottleStats.clear();
-        }
-        misses={};bound=0;
-    }
-    struct BottleStat { std::string name; uint32_t nearby{},shadowed{},lit{}; double distance{},radius{}; };
-    std::vector<BottleStat> bottleStats;
-} receiverTrace;
-#define DBL_RECEIVER_MISS(m) do{receiverTrace.misses[ReceiverFrameTrace::m]++;return;}while(0)
-#else
-#define DBL_RECEIVER_MISS(m) return
-#endif
 struct BottleReceiverMaskBinding {
     ID3D11DeviceContext* context;
     ComPtr<ID3D11ShaderResourceView> original;
     BottleReceiverMaskBinding(ID3D11DeviceContext* ctx,const RE::BSRenderPass* pass):context(ctx){
         if(!pass||!pass->sceneLights||!pass->numLights)return;
-#ifdef DBL_SKYRIM_VR
-        if(vrReceiverOff)return;
-#endif
         try{
             const auto validateMask=[&](){
 #ifdef DBL_FRAMEWORK_UI
@@ -1148,42 +1075,40 @@ struct BottleReceiverMaskBinding {
             std::optional<ProjectionReceiverCandidates> candidates;
             auto* modified=bottleProjection.ModifiedMask(frame);
             if(modified){
-                if(!affectsDraw())DBL_RECEIVER_MISS(NotLit);
+                if(!affectsDraw())return;
             }else{
 #ifdef DBL_FRAMEWORK_UI
                 dblui::ReceiverTimer timing(dblui::ReceiverStage::LightMatching);
 #endif
                 point=ProjectionReceiverLight(*pass);
-                if(!point)DBL_RECEIVER_MISS(NoLight);
+                if(!point)return;
                 candidates=FindProjectionReceiverCandidates(*point);
-                if(!candidates->count)DBL_RECEIVER_MISS(NoCandidates);
+                if(!candidates->count)return;
             }
 #ifdef DBL_SKYRIM_VR
             // NativeSunShadow attaches the frame's mask to VR draws whose t14 is
             // empty. A receiver gets the modified mask only where the engine bound one.
             ComPtr<ID3D11ShaderResourceView> engineMask;
             ctx->PSGetShaderResources(14,1,&engineMask);
-            if(!engineMask||BottleProjection::UnreadableLightList(ctx))DBL_RECEIVER_MISS(NoEngineMask);
+            if(!engineMask||BottleProjection::UnreadableLightList(ctx))return;
 #endif
             auto mask=validateMask();
-            if(!mask)DBL_RECEIVER_MISS(BadMask);
+            if(!mask)return;
             ComPtr<ID3D11BlendState> blend;
             ctx->OMGetBlendState(&blend,nullptr,nullptr);
             if(blend){
                 D3D11_BLEND_DESC desc{};
                 blend->GetDesc(&desc);
-                if(desc.RenderTarget[0].BlendEnable)DBL_RECEIVER_MISS(Blended);
+                if(desc.RenderTarget[0].BlendEnable)return;
             }
             if(point){
                 PrepareProjectionReceiver(ctx,*pass,mask.Get(),point,*candidates);
                 modified=bottleProjection.ModifiedMask(frame);
-                if(!modified)DBL_RECEIVER_MISS(NotBuilt);
-                if(!affectsDraw())DBL_RECEIVER_MISS(NotLit);
+                if(!modified||!affectsDraw())return;
             }
             original=std::move(mask);
             context->PSSetShaderResources(14,1,&modified);
 #ifdef DBL_SKYRIM_VR
-            ++receiverTrace.bound;
             static bool reportedBound=false;
             if(!reportedBound){
                 reportedBound=true;
@@ -2027,9 +1952,6 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* s,UINT interval,UINT flags) {
     SelectNearbyProjections();
     tmdReflections.Reset();
     RefreshIndexedDraw(reinterpret_cast<ID3D11DeviceContext*>(renderer->context));
-#ifdef DBL_SKYRIM_VR
-    if(nearbyProjections.front().body)receiverTrace.Report(frame);
-#endif
     ++frame;
     return oldPresent(s,interval,flags);
 }
@@ -2128,10 +2050,6 @@ void install() {
     void* drawTarget=IndexedDrawEntry(reinterpret_cast<ID3D11DeviceContext*>(data->context));
     void* presentTarget=swap[8];
     SKSE::log::info("[DBL-receiver] receiverSearch=on");
-#ifdef DBL_SKYRIM_VR
-    vrReceiverOff=std::filesystem::exists(root/"VRReceiverOff.enable");
-    if(vrReceiverOff)SKSE::log::info("[DBL-VR-receiver] Test: see-through bottle shadow turned off (VRReceiverOff.enable)");
-#endif
 #ifdef DBL_DEVELOPMENT
     bottledGlassDepthTrial=std::filesystem::exists(root/"BottledGlassDepth.enable");
     if(bottledGlassDepthTrial)SKSE::log::info("[DBL-glass-depth] Explicit MAIN depth override enabled");

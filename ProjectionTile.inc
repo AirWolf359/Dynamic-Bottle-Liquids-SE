@@ -28,29 +28,7 @@ void ObserveSharedAtlas(ID3D11DeviceContext* ctx){
     D3D11_VIEWPORT vp{};
     if(!dbl::GetNativePointShadowAtlas(ctx,ds,vp))return;
     sharedAtlasW=UINT(vp.Width);sharedAtlasH=UINT(vp.Height);
-    SKSE::log::info("[DBL-VR-soft] Point-light shadow atlas observed: {}x{} per light",sharedAtlasW,sharedAtlasH);
 }
-// Test build: why the glass shadow used the sharp path instead of a tile.
-enum class TileMiss { Sampler,FullShape,NoReceiverLight,NoAtlas,Scale,TooClose,TooLarge,Count };
-std::array<uint64_t,size_t(TileMiss::Count)> tileMisses{};
-uint64_t tileShared{},tileOwn{};
-Tile* MissTile(TileMiss reason,bool half){
-    if(half)return nullptr;
-    static constexpr const char* names[]{"no tile sampler","full-shape profile","no receiver light","no atlas size","bad scale","light too close","tile too large"};
-    if(!tileMisses[size_t(reason)]++)SKSE::log::info("[DBL-VR-soft] First sharp shadow: {}",names[size_t(reason)]);
-    return nullptr;
-}
-void ReportTiles(){
-    static uint64_t last=0;
-    uint64_t total=tileShared+tileOwn;for(auto n:tileMisses)total+=n;
-    if(total<last+3000)return;
-    last=total;
-    SKSE::log::info("[DBL-VR-soft] shadow tiles: own_atlas={} shared_atlas={} sharp: no_receiver_light={} no_atlas={} too_close={} too_large={} other={}",
-        tileOwn,tileShared,tileMisses[2],tileMisses[3],tileMisses[5],tileMisses[6],tileMisses[0]+tileMisses[1]+tileMisses[4]);
-}
-#define DBL_TILE_MISS(reason) return MissTile(TileMiss::reason,half)
-#else
-#define DBL_TILE_MISS(reason) return nullptr
 #endif
 
 void InitTiles(ID3D11Device* dev,const std::filesystem::path& dir){
@@ -81,12 +59,7 @@ void ObserveAtlas(ID3D11DeviceContext* ctx,const RE::BSGeometry* owner,const RE:
 #endif
 }
 Tile* SelectTile(ID3D11DeviceContext* ctx,const RE::BSGeometry* owner,uint64_t frame,bool half){
-#ifdef DBL_SKYRIM_VR
-    if(!half)ReportTiles();
-#endif
-    if(!tileSampler)DBL_TILE_MISS(Sampler);
-    if(values.shape.w>0)DBL_TILE_MISS(FullShape);
-    if(!HasReceiverLight(frame))DBL_TILE_MISS(NoReceiverLight);
+    if(!tileSampler||values.shape.w>0||!HasReceiverLight(frame))return nullptr;
     const auto atlas=std::find_if(atlasSizes.begin(),atlasSizes.end(),[&](const auto& a){
         return a.owner==owner&&(!a.light||a.light==receiverLight);
     });
@@ -95,9 +68,9 @@ Tile* SelectTile(ID3D11DeviceContext* ctx,const RE::BSGeometry* owner,uint64_t f
 #ifdef DBL_SKYRIM_VR
     else if(HasSharedAtlas()){atlasW=sharedAtlasW;atlasH=sharedAtlasH;}
 #endif
-    if(!atlasW||!atlasH)DBL_TILE_MISS(NoAtlas);
+    if(!atlasW||!atlasH)return nullptr;
     const auto& pose=owner->world;
-    if(!(pose.scale>0))DBL_TILE_MISS(Scale);
+    if(!(pose.scale>0))return nullptr;
     const auto offset=(receiverOrigin-pose.translate)*(1.f/pose.scale);
     const auto& m=pose.rotate.entry;
     TileView v{};
@@ -106,7 +79,7 @@ Tile* SelectTile(ID3D11DeviceContext* ctx,const RE::BSGeometry* owner,uint64_t f
              m[0][2]*offset.x+m[1][2]*offset.y+m[2][2]*offset.z,0};
     const RE::NiPoint3 delta{-v.light.x,-v.light.y,values.body.w-v.light.z};
     const float d=delta.Length(),radius=std::hypot(values.body.x,values.body.z);
-    if(!(d>radius*1.1f))DBL_TILE_MISS(TooClose);
+    if(!(d>radius*1.1f))return nullptr;
     const auto worldDir=pose.rotate*(delta*(1.f/d));
     const float sign=worldDir.x>=0?1.f:-1.f;
     v.x={m[2][0],m[2][1],m[2][2],0};v.y={m[1][0],m[1][1],m[1][2],0};
@@ -118,10 +91,7 @@ Tile* SelectTile(ID3D11DeviceContext* ctx,const RE::BSGeometry* owner,uint64_t f
     const float x0=std::floor((worldDir.z/denom-extent)/stepX)-2;
     const float y0=std::floor((worldDir.y/denom-extent)/stepY)-2;
     const auto width=UINT(std::ceil(extent/stepX)+3)*2,height=UINT(std::ceil(extent/stepY)+3)*2;
-    if(width>1024||height>1024)DBL_TILE_MISS(TooLarge);
-#ifdef DBL_SKYRIM_VR
-    if(!half)++(atlas!=atlasSizes.end()?tileOwn:tileShared);
-#endif
+    if(width>1024||height>1024)return nullptr;
     v.rect={x0*stepX,y0*stepY,1/(width*stepX),1/(height*stepY)};
     v.size={float(width),float(height),0,0};
     auto slot=std::find_if(tiles.begin(),tiles.end(),[&](const Tile& t){return t.owner==owner;});
