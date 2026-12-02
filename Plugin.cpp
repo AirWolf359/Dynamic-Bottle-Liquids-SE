@@ -1061,29 +1061,76 @@ struct ProjectionReceiverCandidates {
     size_t count{};
 };
 
+#ifdef DBL_SKYRIM_VR
+// The bottles that got a glass shadow in a recent frame, to keep the choice steady.
+std::array<const RE::BSGeometry*,BottleProjection::maxPerFrame> shadowedBodies{},previousShadowedBodies{};
+uint64_t shadowedFrame=~0ull;
+// Test build: how often more than six compete, and how often the six change.
+uint64_t sixCountedFrame=~0ull,sixWindowFrames{},sixCrowdedFrames{},sixEntries{};
+#endif
+
 ProjectionReceiverCandidates FindProjectionReceiverCandidates(const RE::BSLight& point){
     ProjectionReceiverCandidates result;
     const float radius=point.light->GetLightRuntimeData().radius.x;
     if(!(radius>0))return result;
     result.origin=point.light->world.translate;
     result.radiusSquared=radius*radius;
+#ifdef DBL_SKYRIM_VR
+    // Only six glass shadows fit in a frame. Filling them with the drawn
+    // bottles first, then the held ones, let a farther bottle take the slot of
+    // a nearer one that had just left view, and the two swapped when it came
+    // back, so shadows blinked. Rank drawn and held bottles together by
+    // distance to the player instead, and give the bottles shadowed in the
+    // previous frame a head start so the choice holds steady.
+    if(shadowedFrame!=frame){
+        if(shadowedFrame!=~0ull&&shadowedFrame+3>=frame)previousShadowedBodies=shadowedBodies;
+        else previousShadowedBodies={};
+        shadowedBodies={};
+        shadowedFrame=frame;
+    }
+    struct Ranked { const BottleProjection::Caster* caster; float rank; };
+    std::array<Ranked,BottleProjection::maxPerFrame*3> pool{};
+    size_t pooled=0;
+    const auto consider=[&](const BottleProjection::Caster* caster){
+        if(pooled>=pool.size())return;
+        const auto* body=caster->body;
+        if((result.origin-body->world.translate).SqrLength()>=result.radiusSquared)return;
+        if(std::any_of(pool.begin(),pool.begin()+pooled,[&](const Ranked& r){return r.caster->body==body;}))return;
+        float rank=PlayerDistance(*body);
+        if(std::find(previousShadowedBodies.begin(),previousShadowedBodies.end(),body)!=previousShadowedBodies.end())rank*=.8f;
+        pool[pooled++]={caster,rank};
+    };
+    const auto fresh=bottleProjection.Casters(frame);
+    for(const auto& caster:fresh){
+        if((caster.light&&caster.light!=&point)||!caster.body||!ProjectionTargets(caster.body))continue;
+        consider(&caster);
+    }
+    // A bottle back in view is nearby a frame before its fresh caster data
+    // exists; keep the held copy until the fresh one is there.
+    for(const auto& held:heldCasters){
+        if(!held.body)continue;
+        const auto* body=held.body.get();
+        if(ProjectionTargets(body)&&std::any_of(fresh.begin(),fresh.end(),[&](const auto& c){return c.body==body;}))continue;
+        consider(&held.caster);
+    }
+    const size_t keep=std::min(pooled,result.casters.size());
+    std::partial_sort(pool.begin(),pool.begin()+keep,pool.begin()+pooled,
+        [](const Ranked& a,const Ranked& b){return a.rank<b.rank;});
+    for(size_t i=0;i<keep;++i){
+        result.casters[result.count++]=pool[i].caster;
+        shadowedBodies[i]=pool[i].caster->body;
+    }
+    if(sixCountedFrame!=frame){
+        sixCountedFrame=frame;
+        if(pooled>keep)++sixCrowdedFrames;
+        for(size_t i=0;i<keep;++i)
+            if(std::find(previousShadowedBodies.begin(),previousShadowedBodies.end(),shadowedBodies[i])==previousShadowedBodies.end())++sixEntries;
+    }
+#else
     for(const auto& caster:bottleProjection.Casters(frame)){
         if((caster.light&&caster.light!=&point)||!caster.body||!ProjectionTargets(caster.body))continue;
         if((result.origin-caster.body->world.translate).SqrLength()<result.radiusSquared)
             result.casters[result.count++]=&caster;
-    }
-#ifdef DBL_SKYRIM_VR
-    // A bottle back in view is nearby a frame before its fresh caster data
-    // exists; keep the held copy until the fresh one is there.
-    const auto fresh=bottleProjection.Casters(frame);
-    for(const auto& held:heldCasters){
-        if(result.count>=result.casters.size())break;
-        if(!held.body)continue;
-        const auto* body=held.body.get();
-        if(ProjectionTargets(body)&&std::any_of(fresh.begin(),fresh.end(),[&](const auto& c){return c.body==body;}))continue;
-        if(std::any_of(result.casters.begin(),result.casters.begin()+result.count,[&](const auto* c){return c->body==body;}))continue;
-        if((result.origin-body->world.translate).SqrLength()<result.radiusSquared)
-            result.casters[result.count++]=&held.caster;
     }
 #endif
     return result;
@@ -2070,6 +2117,12 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* s,UINT interval,UINT flags) {
     SelectNearbyProjections();
 #ifdef DBL_SKYRIM_VR
     PruneHeldCasters();
+    if(++sixWindowFrames>=900){
+        if(sixCrowdedFrames||sixEntries)
+            SKSE::log::info("[DBL-VR-six] last 900 frames: more than six glass shadows wanted in {} frames; bottles entering the six: {}",
+                sixCrowdedFrames,sixEntries);
+        sixWindowFrames=sixCrowdedFrames=sixEntries=0;
+    }
 #endif
     tmdReflections.Reset();
     RefreshIndexedDraw(reinterpret_cast<ID3D11DeviceContext*>(renderer->context));
