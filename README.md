@@ -52,13 +52,14 @@ The VR DLL loads only in Skyrim VR, and the Nexus SE/AE DLL doesn't load in VR. 
 - Liquid refraction uses one scene snapshot per frame, shared by all bottles. The shell refraction pass through native and authored glass (TMD Winery) takes its own snapshot per bottle, after the liquid is drawn.
 - Late optical composition and the forward path haven't been ported to stereo yet, so every bottle is drawn directly. Scenes with many bottles may cost more than in SE or AE.
 - Fully opaque bottles cast their shadow into point-light shadow maps, as in SE and AE.
-- Caustics are drawn in each eye. Community Shaders' Light Limit Fix moves point lights out of the per-object light list that caustics read, so with it enabled, bottles cast no caustics.
+- Caustics are drawn in each eye. Community Shaders' Light Limit Fix moves point lights out of the per-object light list that caustics read, so with it enabled, DBL reads the bottle's lights from Light Limit Fix's own light list instead.
 - See-through bottles cast tinted shadows from shadow-casting point lights, in each eye. With Light Limit Fix, DBL reads Community Shaders Expanded's VR light list, which keeps a position per eye (upstream reads only Community Shaders 1.9.1's list). Open Shaders draws point-light shadows with its own shadow maps, so there bottles cast no see-through shadow.
+- Under ENB, see-through bottles cast no tinted shadow, because ENB shows it as a misplaced copy of the glass in each eye. Caustics and the shadows of opaque bottles still work. To turn the tinted shadow back on, create an empty file named `VRGlassShadowsWithENB.enable` in `SKSE/Plugins/SkyrimBottlePrototype`.
 - The compact performance overlay only shows while the SKSE menu is open. In SE and AE it stays on screen.
 
 How the liquid looks depends on the bottle replacer's compatibility patch, as it does in SE and AE. For example, the Skyking Potent Potables patch deliberately draws opaque, textured liquid.
 
-This build was tested with VR FPS Stabilizer and OpenComposite, both with Community Shaders Expanded and without a shader mod. It hasn't been tested with ENB.
+This build was tested with VR FPS Stabilizer and OpenComposite, with Community Shaders Expanded, Open Shaders, ENB and without a shader mod.
 
 ### Building for VR
 
