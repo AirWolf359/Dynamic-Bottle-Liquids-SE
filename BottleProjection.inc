@@ -52,6 +52,9 @@ struct BottleProjection {
 
     void Reset(){
         for(auto& caster:casters)caster.size=0;
+#ifdef DBL_SKYRIM_VR
+        mergedFrame=~0ull;mergedCount=0;
+#endif
         receiverCasterLightFrame=~0ull;
         tiles={};atlasSizes={};tileBuilds=tileHits=0;
         submittedFrame=snapshotFrame=receiverFrame=maskFrame=~0ull;
@@ -124,8 +127,26 @@ struct BottleProjection {
 
     std::span<const Caster> Casters(uint64_t frame) const {
         if(frame==0)return {};
+#ifdef DBL_SKYRIM_VR
+        // A bottle missing from one frame's draws made its glass shadow blink
+        // off. Keep each bottle from the last few frames' draws.
+        if(mergedFrame!=frame){
+            mergedFrame=frame;mergedCount=0;
+            for(uint64_t back=1;back<casters.size()&&back<=frame;++back){
+                const auto& batch=casters[(frame-back)%casters.size()];
+                if(batch.frame!=frame-back)continue;
+                for(size_t i=0;i<batch.size&&mergedCount<maxPerFrame;++i){
+                    const auto& entry=batch.entries[i];
+                    if(std::none_of(merged.begin(),merged.begin()+mergedCount,[&](const Caster& m){return m.body==entry.body;}))
+                        merged[mergedCount++]=entry;
+                }
+            }
+        }
+        return {merged.data(),mergedCount};
+#else
         const auto& batch=casters[(frame-1)%casters.size()];
         return batch.frame==frame-1?std::span<const Caster>(batch.entries.data(),batch.size):std::span<const Caster>{};
+#endif
     }
 
     std::span<const RE::BSLight* const> ReceiverCasterLights(uint64_t frame){
@@ -549,7 +570,14 @@ private:
         uint64_t frame=~0ull;
         size_t size=0;
     };
+#ifdef DBL_SKYRIM_VR
+    std::array<CasterBatch,4> casters;
+    mutable std::array<Caster,maxPerFrame> merged{};
+    mutable uint64_t mergedFrame=~0ull;
+    mutable size_t mergedCount=0;
+#else
     std::array<CasterBatch,2> casters;
+#endif
     std::array<const RE::BSLight*,maxPerFrame> receiverCasterLights{};
     size_t receiverCasterLightCount{};
     uint64_t receiverCasterLightFrame=~0ull;

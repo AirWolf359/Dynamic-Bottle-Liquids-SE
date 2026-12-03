@@ -18,6 +18,18 @@ ComPtr<ID3D11Buffer> tileBuffer;
 struct AtlasSize { const RE::BSGeometry* owner{}; const RE::BSLight* light{}; UINT w{},h{}; uint64_t seen{}; };
 std::array<AtlasSize,maxPerFrame> atlasSizes{};
 uint64_t tileBuilds{},tileHits{};
+#ifdef DBL_SKYRIM_VR
+// Every light's shadow map is one half of the same atlas slice, so one observed size
+// serves every bottle, including bottles that came near after the map last redrew.
+UINT sharedAtlasW{},sharedAtlasH{};
+bool HasSharedAtlas() const { return sharedAtlasW&&sharedAtlasH; }
+void ObserveSharedAtlas(ID3D11DeviceContext* ctx){
+    ComPtr<ID3D11DepthStencilView> ds;
+    D3D11_VIEWPORT vp{};
+    if(!dbl::GetNativePointShadowAtlas(ctx,ds,vp))return;
+    sharedAtlasW=UINT(vp.Width);sharedAtlasH=UINT(vp.Height);
+}
+#endif
 
 void InitTiles(ID3D11Device* dev,const std::filesystem::path& dir){
     ComPtr<ID3DBlob> code;
@@ -42,13 +54,21 @@ void ObserveAtlas(ID3D11DeviceContext* ctx,const RE::BSGeometry* owner,const RE:
     ComPtr<ID3D11DepthStencilView> ds;
     D3D11_VIEWPORT vp{};
     if(dbl::GetNativePointShadowAtlas(ctx,ds,vp))*found={owner,point,UINT(vp.Width),UINT(vp.Height),frame};
+#ifdef DBL_SKYRIM_VR
+    if(!HasSharedAtlas())ObserveSharedAtlas(ctx);
+#endif
 }
 Tile* SelectTile(ID3D11DeviceContext* ctx,const RE::BSGeometry* owner,uint64_t frame,bool half){
     if(!tileSampler||values.shape.w>0||!HasReceiverLight(frame))return nullptr;
     const auto atlas=std::find_if(atlasSizes.begin(),atlasSizes.end(),[&](const auto& a){
         return a.owner==owner&&(!a.light||a.light==receiverLight);
     });
-    if(atlas==atlasSizes.end())return nullptr;
+    UINT atlasW=0,atlasH=0;
+    if(atlas!=atlasSizes.end()){atlasW=atlas->w;atlasH=atlas->h;}
+#ifdef DBL_SKYRIM_VR
+    else if(HasSharedAtlas()){atlasW=sharedAtlasW;atlasH=sharedAtlasH;}
+#endif
+    if(!atlasW||!atlasH)return nullptr;
     const auto& pose=owner->world;
     if(!(pose.scale>0))return nullptr;
     const auto offset=(receiverOrigin-pose.translate)*(1.f/pose.scale);
@@ -67,7 +87,7 @@ Tile* SelectTile(ID3D11DeviceContext* ctx,const RE::BSGeometry* owner,uint64_t f
     // The cone enclosing a sphere projects to a circle in a stereographic chart.
     const float sine=radius/d,denom=std::abs(worldDir.x)+std::sqrt(1-sine*sine);
     const float extent=sine/denom;
-    const float stepX=2.f/atlas->w,stepY=2.f/atlas->h;
+    const float stepX=2.f/atlasW,stepY=2.f/atlasH;
     const float x0=std::floor((worldDir.z/denom-extent)/stepX)-2;
     const float y0=std::floor((worldDir.y/denom-extent)/stepY)-2;
     const auto width=UINT(std::ceil(extent/stepX)+3)*2,height=UINT(std::ceil(extent/stepY)+3)*2;
