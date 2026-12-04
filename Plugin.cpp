@@ -199,6 +199,17 @@ bool InBottleTree(const RE::NiAVObject* object,const RE::NiAVObject* root){
 bool GrabbedBottle(const RE::NiAVObject* object){return InBottleTree(object,grabbedBottleRoot.get());}
 
 void check(HRESULT hr) { if(FAILED(hr)) throw std::runtime_error(std::format("D3D HRESULT {:08X}",uint32_t(hr))); }
+#ifdef DBL_SKYRIM_VR
+// Name the file when a shader can't be read; a bare HRESULT doesn't say which
+// of DBL's files is missing from the installation.
+inline HRESULT ReadShaderFile(LPCWSTR path,ID3DBlob** blob){
+    const HRESULT hr=::D3DReadFileToBlob(path,blob);
+    if(FAILED(hr))SKSE::log::error("Can't read shader file {} (HRESULT {:08X}); reinstall DBL and DBL VR",
+        std::filesystem::path(path).string(),uint32_t(hr));
+    return hr;
+}
+#define D3DReadFileToBlob ReadShaderFile
+#endif
 #include "RippleTexture.h"
 RippleTexture rippleTexture;
 #include "RefractionCamera.inc"
