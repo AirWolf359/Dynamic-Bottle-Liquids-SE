@@ -2115,6 +2115,26 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* s,UINT interval,UINT flags) {
     ++frame;
     return oldPresent(s,interval,flags);
 }
+#ifdef DBL_SKYRIM_VR
+// Menu 3D views, such as an open book, hang under the UI scene root inside
+// the VR world graph. Their passes can carry light lists that are unsafe to
+// read, so they never become see-through shadow receivers.
+bool InMenuScene(const RE::NiAVObject* geometry){
+    static const RE::BSFixedString root("UI3DSceneManager Root");
+    const RE::NiAVObject* object=geometry;
+    for(int depth=0;object&&depth<8;object=object->parent,++depth){
+        if(object->name!=root)continue;
+        static bool reported=false;
+        if(!reported){
+            reported=true;
+            SKSE::log::info("[DBL-VR-receiver] Skipping menu 3D scene draws, first {}",
+                geometry->name.c_str());
+        }
+        return true;
+    }
+    return false;
+}
+#endif
 void setup(RE::BSShader* shader,RE::BSRenderPass* pass,uint32_t flags) {
     projectionReceiverPass=nullptr;
     tmdReflectionPoint=nullptr;
@@ -2164,8 +2184,15 @@ void setup(RE::BSShader* shader,RE::BSRenderPass* pass,uint32_t flags) {
     const bool anyCaster=!bottleProjection.Casters(frame).empty();
 #endif
     if(anyCaster&&pass->numLights&&pass->sceneLights&&
+#ifdef DBL_SKYRIM_VR
+       !InMenuScene(pass->geometry)&&
+#endif
        !SkipProjectionForNoShadow(*pass,WorldProjectionLights()))projectionReceiverPass=pass;
-    if(pass->geometry->name=="Reflection"&&pass->geometry->parent){
+    if(pass->geometry->name=="Reflection"&&pass->geometry->parent
+#ifdef DBL_SKYRIM_VR
+       &&!InMenuScene(pass->geometry)
+#endif
+      ){
         for(const auto& child:pass->geometry->parent->GetChildren()){
             auto* sibling=child?child->AsGeometry():nullptr;
             if(!sibling)continue;
