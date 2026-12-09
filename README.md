@@ -84,7 +84,7 @@ You need Skyrim VR 1.4.15, SKSEVR and the VR Address Library for SKSE Plugins.
    - `SKSE/Plugins/DynamicBottleLiquidsSE/BottleShadowMaskVSVR.cso`
    - `SKSE/Plugins/DynamicBottleLiquidsSE/BottleShadowMaskPSVR.cso`
 
-If you are updating from VR 1.1.0.x, remove the old `SKSE/Plugins/SkyrimBottlePrototype.dll`. The VR build no longer reads the old `SkyrimBottlePrototype` folder.
+If you are updating from VR 1.1.0.x, remove the old `SKSE/Plugins/SkyrimBottlePrototype.dll`. The VR build no longer reads the old `SkyrimBottlePrototype` folder. Compatibility patches must also be the versions made for DBL 1.2, which install their profiles under `SKSE/Plugins/DynamicBottleLiquidsSE/profiles.d`.
 
 The VR DLL loads only in Skyrim VR, and the Nexus SE/AE DLL doesn't load in VR. The log is written to `Documents/My Games/Skyrim VR/SKSE/Dynamic Bottle Liquids SE.log`.
 
@@ -98,6 +98,9 @@ The VR DLL loads only in Skyrim VR, and the Nexus SE/AE DLL doesn't load in VR. 
 - See-through bottles cast tinted shadows from shadow-casting point lights, in each eye. With Light Limit Fix, DBL reads Community Shaders Expanded's VR light list, which keeps a position per eye (upstream reads only Community Shaders 1.9.1's list). Open Shaders draws point-light shadows with its own shadow maps, so there bottles cast no see-through shadow.
 - Under ENB, see-through bottles cast no tinted shadow, because ENB shows it as a misplaced copy of the glass in each eye. Caustics and the shadows of opaque bottles still work. To turn the tinted shadow back on, create an empty file named `VRGlassShadowsWithENB.enable` in `SKSE/Plugins/DynamicBottleLiquidsSE`.
 - The compact performance overlay only shows while the SKSE menu is open. In SE and AE it stays on screen.
+- DBL 1.2's integration with Community Shaders, Open Shaders and Bottled Shaders is off in VR. This covers the startup checks of the framework's light layout, room lighting and linear-lighting glass opacity on the glass, and Open Shaders' see-through shadow receivers. Upstream works these out from the frameworks' flat-screen shaders, which don't match their VR data.
+- Inventory previews draw bottles the same way as in the world. DBL 1.2's inventory preview liquid and its refraction capture are off in VR.
+- Known issue: under ENB, bottles outdoors can lose their liquid and glass. This also affects VR 1.1.0.x and will be fixed in a later release. Interiors and the other shader setups aren't affected.
 
 How the liquid looks depends on the bottle replacer's compatibility patch, as it does in SE and AE. For example, the Skyking Potent Potables patch deliberately draws opaque, textured liquid.
 
