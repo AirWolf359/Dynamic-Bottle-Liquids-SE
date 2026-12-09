@@ -704,6 +704,12 @@ bool CaptureSubmittedFitting(ID3D11DeviceContext* ctx,UINT indices){
     return true;
 }
 bool IsInventoryPreview(const RE::BSGeometry* geometry){
+#ifdef DBL_SKYRIM_VR
+    // CommonLib places VR's Inventory3DManager model list at the SE offset,
+    // which is wrong for VR. Inventory bottles take the normal VR path.
+    (void)geometry;
+    return false;
+#endif
     const auto* inventory=RE::Inventory3DManager::GetSingleton();
     if(!inventory)return false;
     for(const auto* node=static_cast<const RE::NiAVObject*>(geometry);node;node=node->parent){
