@@ -2,3 +2,4 @@ build/
 *.cso
 shader-build.json
 .vscode/
+__pycache__/
