@@ -100,7 +100,6 @@ The VR DLL loads only in Skyrim VR, and the Nexus SE/AE DLL doesn't load in VR. 
 - The compact performance overlay only shows while the SKSE menu is open. In SE and AE it stays on screen.
 - DBL 1.2's integration with Community Shaders, Open Shaders and Bottled Shaders is off in VR. This covers the startup checks of the framework's light layout, room lighting and linear-lighting glass opacity on the glass, and Open Shaders' see-through shadow receivers. Upstream works these out from the frameworks' flat-screen shaders, which don't match their VR data.
 - Inventory previews draw bottles the same way as in the world. DBL 1.2's inventory preview liquid and its refraction capture are off in VR.
-- Known issue: under ENB, bottles outdoors can lose their liquid and glass. This also affects VR 1.1.0.x and will be fixed in a later release. Interiors and the other shader setups aren't affected.
 
 How the liquid looks depends on the bottle replacer's compatibility patch, as it does in SE and AE. For example, the Skyking Potent Potables patch deliberately draws opaque, textured liquid.
 
