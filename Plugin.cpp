@@ -167,6 +167,34 @@ ComPtr<ID3D11DepthStencilState> depth,liquidDepthWrite;
 ComPtr<ID3D11RasterizerState> raster;
 struct alignas(16) GPU { V4 eye,plane,wave,detail,color,glass; V4 rings[16]; V4 bounds,refraction,viewport; V4 bubbleInfo,bubbles[64]; V4 wetInfo,wetFilm[64]; V4 cavityPlanes[16]; V4 surfaceBubbles[64]; V4 surfacePop[16]; V4 tunedModes[3],tunedInfo; V4 rippleWeights{1,0,.4535961214f,.8912073601f}; V4 effectWeights[5]{{1,1,1,1},{1,1,1,1},{1,1,1,1},{1,1,1,1},{1,1,1,1}}; V4 appearance{.40f,0,0,0}; V4 viscousSurface{}; V4 authoredSpec{1,1,1,80}; V4 liquidMaterial{}; V4 liquidTextureRect{0,0,1,1}; V4 liquidAnimation{0,0,1,1}; V4 liquidEffects{}; V4 liquidIndependentAnimation{0,0,1,1}; V4 liquidTexturePlane{0,0,1,0}; V4 fittingPosition{},fittingColor{},fittingRows[3]{},emissionColor{},traceSettings{},visualLight{},visualSurface{},rusticMapping{}; };
 static_assert(sizeof(GPU)==4480);
+#ifdef DBL_SKYRIM_VR
+// Under ENB in VR, a dynamic constant buffer rewritten between draws in the
+// same frame keeps only its first contents, so every bottle after the first
+// drew with the first bottle's constants. Give each bottle draw in a frame
+// its own buffer. The pool grows to the most bottle draws seen in one frame.
+struct BottleConstantPool {
+    std::vector<ComPtr<ID3D11Buffer>> buffers;
+    uint64_t poolFrame=~0ull;
+    size_t used=0;
+    static constexpr size_t limit=256;
+    ID3D11Buffer* Next(ID3D11DeviceContext* ctx,uint64_t currentFrame,ID3D11Buffer* fallback){
+        if(poolFrame!=currentFrame){poolFrame=currentFrame;used=0;}
+        if(used==buffers.size()){
+            if(buffers.size()>=limit){
+                static bool reported=false;
+                if(!reported){reported=true;SKSE::log::warn("[DBL-VR] More than {} bottle draws in one frame; later bottles share a constant buffer",limit);}
+                return buffers[used++%limit].Get();
+            }
+            ComPtr<ID3D11Device> device;ctx->GetDevice(&device);
+            D3D11_BUFFER_DESC bd{};bd.ByteWidth=sizeof(GPU);bd.Usage=D3D11_USAGE_DYNAMIC;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;bd.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            ComPtr<ID3D11Buffer> created;
+            if(!device||FAILED(device->CreateBuffer(&bd,nullptr,&created)))return fallback;
+            buffers.push_back(created);
+        }
+        return buffers[used++].Get();
+    }
+} bottleConstantPool;
+#endif
 void rippleGPU(GPU& g,double seconds,float viscosity=0){
     constexpr double tau=6.283185307179586;
     const auto response=nuka::Viscosity(viscosity);
@@ -1867,8 +1895,13 @@ bool render(ID3D11DeviceContext* ctx,UINT count,UINT start,INT base,NativeGlassO
         }
         return true;
     }
-    D3D11_MAPPED_SUBRESOURCE map{}; if(FAILED(ctx->Map(buffer.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))return false;
-    memcpy(map.pData,&gpu,sizeof(gpu));ctx->Unmap(buffer.Get(),0);
+#ifdef DBL_SKYRIM_VR
+    ID3D11Buffer* bottleBuffer=bottleConstantPool.Next(ctx,frame,buffer.Get());
+#else
+    ID3D11Buffer* bottleBuffer=buffer.Get();
+#endif
+    D3D11_MAPPED_SUBRESOURCE map{}; if(FAILED(ctx->Map(bottleBuffer,0,D3D11_MAP_WRITE_DISCARD,0,&map)))return false;
+    memcpy(map.pData,&gpu,sizeof(gpu));ctx->Unmap(bottleBuffer,0);
     ComPtr<ID3D11VertexShader> ov;ComPtr<ID3D11PixelShader> op;ComPtr<ID3D11InputLayout> ol;
     ComPtr<ID3D11BlendState> obl;ComPtr<ID3D11DepthStencilState> od;ComPtr<ID3D11RasterizerState> ors;
     FLOAT factors[4];UINT mask,stencil;
@@ -1896,7 +1929,7 @@ bool render(ID3D11DeviceContext* ctx,UINT count,UINT start,INT base,NativeGlassO
         ctx->PSSetShaderResources(15,1,&sceneColor);ctx->PSSetSamplers(15,1,&sampler);
     }
     ctx->VSSetShader(vs.Get(),nullptr,0);ctx->PSSetShader(writeLiquidDepth?nativeDepthPS.Get():ps.Get(),nullptr,0);ctx->IASetInputLayout(layout.Get());
-    BottleConstantBinding bottleConstants(ctx,native.extended.Get(),buffer.Get());
+    BottleConstantBinding bottleConstants(ctx,native.extended.Get(),bottleBuffer);
     GlassSceneColor::Binding glassColorBinding(ctx,glassContext.Get(),bindLiveGlassColor?&glassColor:nullptr);
     RefractionCameraBinding cameraBinding(ctx,gpu.refraction.x>=3&&!previewRefraction?&refractionCamera:nullptr,false);
     ctx->OMSetBlendState(blend.Get(),nullptr,~0u);
