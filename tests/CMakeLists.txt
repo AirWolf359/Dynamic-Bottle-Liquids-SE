@@ -18,6 +18,9 @@ target_link_libraries(BottleProjectionTests PRIVATE d3d11)
 dbl_test(OpticalComposeTests)
 target_link_libraries(OpticalComposeTests PRIVATE d3d11 d3dcompiler)
 
+dbl_test(PointShadowAtlasTests)
+target_link_libraries(PointShadowAtlasTests PRIVATE d3d11)
+
 dbl_test(VROpenReceiverTests)
 target_link_libraries(VROpenReceiverTests PRIVATE d3d11 d3dcompiler)
 target_compile_definitions(VROpenReceiverTests PRIVATE DBL_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
