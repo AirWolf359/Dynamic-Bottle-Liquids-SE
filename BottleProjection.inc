@@ -234,15 +234,7 @@ struct BottleProjection {
             }
             const V4 light{receiverOrigin.x,receiverOrigin.y,receiverOrigin.z,std::sqrt(receiverRadiusSquared)};
             ctx->UpdateSubresource(openReceiverBuffer.Get(),0,nullptr,&light,0,0);
-#ifdef DBL_SKYRIM_VR
-            // TEST ONLY
-            static bool reportedLight=false;
-            if(!reportedLight){reportedLight=true;SKSE::log::info("[DBL-VR-open-test] Receiver light sent to Open Shaders: [{:.1f} {:.1f} {:.1f}] radius {:.1f}; mask {}x{}",
-                light.x,light.y,light.z,light.w,maskDesc.Width,maskDesc.Height);}
-            const float white[]={vrOpenShadowDebugClear,vrOpenShadowDebugClear,vrOpenShadowDebugClear,1};
-#else
             const float white[]={1,1,1,1};
-#endif
             ctx->ClearRenderTargetView(privateMask.rt.Get(),white);
         }else{
             dblui::GPUCost timing(ctx,dblui::GPUStage::MaskTextureCopy);
