@@ -613,6 +613,48 @@ void ReportOpenShadow(const std::string& outcome){
         if(reported.emplace(outcome).second)SKSE::log::info("[DBL-VR-open-test] {}",outcome);
     }
 }
+// TEST ONLY: describe the depth target bound for a point shadow draw near a bottle,
+// once per distinct layout, so we can see why the atlas check rejects it.
+void ReportPointShadowTarget(ID3D11DeviceContext* ctx){
+    if constexpr(vrStereo){
+        static std::unordered_set<std::string> reported;
+        if(reported.size()>=8)return;
+        ComPtr<ID3D11RenderTargetView> color;
+        ComPtr<ID3D11DepthStencilView> depth;
+        ctx->OMGetRenderTargets(1,&color,&depth);
+        std::string text=std::format("color={} depth={}",bool(color),bool(depth));
+        if(depth){
+            D3D11_DEPTH_STENCIL_VIEW_DESC view{};
+            depth->GetDesc(&view);
+            text+=std::format(" dsv(format={} dim={} flags={} slice={} size={} mip={})",int(view.Format),int(view.ViewDimension),
+                view.Flags,view.Texture2DArray.FirstArraySlice,view.Texture2DArray.ArraySize,view.Texture2DArray.MipSlice);
+            ComPtr<ID3D11Resource> resource;
+            ComPtr<ID3D11Texture2D> texture;
+            depth->GetResource(&resource);
+            if(resource&&SUCCEEDED(resource.As(&texture))){
+                D3D11_TEXTURE2D_DESC desc{};
+                texture->GetDesc(&desc);
+                text+=std::format(" tex({}x{} array={} format={} bind={:#x})",desc.Width,desc.Height,desc.ArraySize,int(desc.Format),desc.BindFlags);
+            }
+        }
+        D3D11_VIEWPORT viewports[4]{};
+        UINT count=4;
+        ctx->RSGetViewports(&count,viewports);
+        text+=std::format(" viewports={}",count);
+        for(UINT i=0;i<count;++i)text+=std::format(" [{} {} {}x{}]",viewports[i].TopLeftX,viewports[i].TopLeftY,viewports[i].Width,viewports[i].Height);
+        ComPtr<ID3D11DepthStencilState> state;
+        ctx->OMGetDepthStencilState(&state,nullptr);
+        if(state){
+            D3D11_DEPTH_STENCIL_DESC stencil{};
+            state->GetDesc(&stencil);
+            text+=std::format(" depthEnable={} write={}",stencil.DepthEnable,int(stencil.DepthWriteMask));
+        }
+        ComPtr<ID3D11DepthStencilView> unused;
+        D3D11_VIEWPORT vp{};
+        text+=dbl::GetNativePointShadowAtlas(ctx,unused,vp)?" accepted":" rejected";
+        if(reported.emplace(text).second)SKSE::log::info("[DBL-VR-open-test] Point shadow target: {}",text);
+    }
+}
 // Skyrim VR: log each shell refraction outcome once.
 void ReportShellRefraction(const std::string& outcome){
     if constexpr(vrStereo){
@@ -996,6 +1038,7 @@ void DrawNativeOpaqueShadow(ID3D11DeviceContext* ctx,UINT count,UINT start,INT b
 #ifdef DBL_SKYRIM_VR
     // The atlas size is the same for every light; learn it from any shadow draw near a bottle.
     if(!bottleProjection.HasSharedAtlas())bottleProjection.ObserveSharedAtlas(ctx);
+    ReportPointShadowTarget(ctx);
 #endif
     const auto& fitting=*utilityPass->geometry;
     if(!fitting.parent)return;
@@ -1246,7 +1289,7 @@ struct BottleReceiverMaskBinding {
         try{
             const bool openReceiver=OpenShadowAtlasBound(ctx);
             const auto openReport=[&](const std::string& outcome){if(openReceiver)ReportOpenShadow(outcome);};
-            openReport(std::format("Open shadow atlas bound on a receiver draw, first on {}",pass->geometry?pass->geometry->name.c_str():"?"));
+            openReport("Open shadow atlas bound on a receiver draw");
             const auto validateMask=[&](){
                 dblui::ReceiverTimer timing(dblui::ReceiverStage::MaskValidation);
                 return NativeSunShadow(ctx,openReceiver);
