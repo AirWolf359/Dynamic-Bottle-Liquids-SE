@@ -1238,6 +1238,9 @@ struct BottleReceiverMaskBinding {
     ID3D11DeviceContext* context;
     ComPtr<ID3D11ShaderResourceView> original;
     bool openBound{};
+#ifdef DBL_SKYRIM_VR
+    ComPtr<ID3D11ShaderResourceView> openPrevious[2];
+#endif
     BottleReceiverMaskBinding(ID3D11DeviceContext* ctx,const RE::BSRenderPass* pass):context(ctx){
         if(!pass)return;
         try{
@@ -1296,12 +1299,22 @@ struct BottleReceiverMaskBinding {
                 if(!modified||!affectsDraw()){openReport(std::format("Stopped: no mask built ({})",bottleProjection.Status(frame)));return;}
             }
             if(openReceiver){
+#ifdef DBL_SKYRIM_VR
+                // Skyrim VR: Lighting shaders without the overlay don't declare
+                // these slots, so a view there is left over from another shader.
+                // Put it back after the draw instead of skipping the shadow.
+                ctx->PSGetShaderResources(VROpenReceiverSlot,1,&openPrevious[0]);
+                ctx->PSGetShaderResources(VROpenReceiverSlot+1,1,&openPrevious[1]);
+                ID3D11ShaderResourceView* views[]{modified,bottleProjection.OpenReceiverLightView()};
+                context->PSSetShaderResources(VROpenReceiverSlot,2,views);
+#else
                 ComPtr<ID3D11ShaderResourceView> reserved[2];
                 ctx->PSGetShaderResources(115,1,&reserved[0]);
                 ctx->PSGetShaderResources(116,1,&reserved[1]);
                 if(reserved[0]||reserved[1]){openReport("Stopped: t115 or t116 is already in use");return;}
                 ID3D11ShaderResourceView* views[]{modified,bottleProjection.OpenReceiverLightView()};
                 context->PSSetShaderResources(115,2,views);
+#endif
                 openBound=true;
                 static bool reported=false;
                 if(!reported){reported=true;SKSE::log::info("[DBL-open-shadow] Open Shaders 2.25 point-light receiver active");}
@@ -1326,8 +1339,13 @@ struct BottleReceiverMaskBinding {
     }
     ~BottleReceiverMaskBinding(){
         if(openBound){
+#ifdef DBL_SKYRIM_VR
+            ID3D11ShaderResourceView* restore[2]{openPrevious[0].Get(),openPrevious[1].Get()};
+            context->PSSetShaderResources(VROpenReceiverSlot,2,restore);
+#else
             ID3D11ShaderResourceView* clear[2]{};
             context->PSSetShaderResources(115,2,clear);
+#endif
         }
         if(original){
             auto* view=original.Get();

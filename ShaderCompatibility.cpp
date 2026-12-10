@@ -1,4 +1,7 @@
 #include "ShaderCompatibility.h"
+#ifdef DBL_SKYRIM_VR
+#include "VRReceiverGate.h"
+#endif
 
 #include <d3d11shader.h>
 #include <d3dcompiler.h>
@@ -407,16 +410,29 @@ std::optional<unsigned> ProbeOpenReceiver(const std::filesystem::path& shaders)
 
     // Reflect the winning receiver shader, including the overlay. A marker
     // alone cannot prove the hook survived load order or that its slots agree.
+#ifdef DBL_SKYRIM_VR
+    // Skyrim VR: compile the shader as Open Shaders does for VR, which
+    // selects the overlay's VR slots.
+    auto reflection = Probe(shaders, R"(
+#define VR 1
+#define PSHADER 1
+#define LIGHT_LIMIT_FIX 1
+#include "Lighting.hlsl"
+)");
+    constexpr unsigned slot = VROpenReceiverSlot;
+#else
     auto reflection = Probe(shaders, R"(
 #define PSHADER 1
 #define LIGHT_LIMIT_FIX 1
 #include "Lighting.hlsl"
 )");
+    constexpr unsigned slot = 115;
+#endif
     if (!reflection)
         return {};
     auto& shader = *reflection.Get();
-    if (Binding(shader, "DBLOpenTransmission", D3D_SIT_TEXTURE, D3D_SRV_DIMENSION_TEXTURE2D) != 115 ||
-        Binding(shader, "DBLOpenPoint", D3D_SIT_STRUCTURED, D3D_SRV_DIMENSION_BUFFER) != 116)
+    if (Binding(shader, "DBLOpenTransmission", D3D_SIT_TEXTURE, D3D_SRV_DIMENSION_TEXTURE2D) != slot ||
+        Binding(shader, "DBLOpenPoint", D3D_SIT_STRUCTURED, D3D_SRV_DIMENSION_BUFFER) != slot + 1)
         return {};
     auto* point = shader.GetConstantBufferByName("DBLOpenPoint");
     if (!point || Offset(*point, {"$Element", 0, D3D_SVT_FLOAT, 4}) != 0)

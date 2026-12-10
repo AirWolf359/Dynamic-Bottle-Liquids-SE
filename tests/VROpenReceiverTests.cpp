@@ -4,10 +4,13 @@
 // engine's mask or a readable Light Limit Fix list. The overlay's shader
 // function must read DBL's transmission at the draw's own pixel in VR's
 // double-wide target, so each eye's half reads its own shadow, and must leave
-// light unchanged unless DBL's receiver light matches.
+// light unchanged unless DBL's receiver light matches. Open Shaders compiles
+// VR shaders with VR defined, which moves the overlay off t115 and t116,
+// the slots Open Shaders 2.26 uses for Physical Sky and View Medium.
 #include "VRReceiverGate.h"
 
 #include <d3d11.h>
+#include <d3d11shader.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <array>
@@ -52,6 +55,37 @@ std::string overlaySource()
     return text.str();
 }
 
+const D3D_SHADER_MACRO vrDefines[] = {{"VR", "1"}, {nullptr, nullptr}};
+
+// The registers the overlay's two resources compile to, with or without VR.
+std::array<UINT, 2> overlaySlots(bool vr)
+{
+    const std::string shader = overlaySource() + R"(
+float4 ps(float4 position : SV_Position) : SV_Target {
+    return DBLOpenPointTransmission(position.xyz, position.w, int2(position.xy));
+}
+)";
+    ComPtr<ID3DBlob> code, errors;
+    check(D3DCompile(shader.data(), shader.size(), "OpenReceiverSlots", vr ? vrDefines : nullptr, nullptr, "ps", "ps_5_0", 0, 0,
+              &code, &errors),
+        "Overlay slot shader");
+    ComPtr<ID3D11ShaderReflection> reflection;
+    check(D3DReflect(code->GetBufferPointer(), code->GetBufferSize(), IID_PPV_ARGS(&reflection)), "Overlay reflection");
+    D3D11_SHADER_INPUT_BIND_DESC transmission{}, point{};
+    check(reflection->GetResourceBindingDescByName("DBLOpenTransmission", &transmission), "DBLOpenTransmission binding");
+    check(reflection->GetResourceBindingDescByName("DBLOpenPoint", &point), "DBLOpenPoint binding");
+    return {transmission.BindPoint, point.BindPoint};
+}
+
+void checkSlots()
+{
+    const auto vr = overlaySlots(true);
+    require(vr[0] == VROpenReceiverSlot && vr[1] == VROpenReceiverSlot + 1, "VR overlay slots differ from VROpenReceiverSlot");
+    require(vr[0] != 115 && vr[0] != 116 && vr[1] != 115 && vr[1] != 116, "VR overlay overlaps Open Shaders 2.26 Physical Sky or View Medium");
+    const auto flat = overlaySlots(false);
+    require(flat[0] == 115 && flat[1] == 116, "SE/AE overlay slots changed");
+}
+
 // VR's double-wide target: the left eye is x 0-3 and the right eye x 4-7.
 constexpr UINT width = 8, height = 2;
 
@@ -79,10 +113,10 @@ float ps(float4 position : SV_Position) : SV_Target {
 }
 )";
         ComPtr<ID3DBlob> code, errors;
-        check(D3DCompile(shader.data(), shader.size(), "OpenReceiverTest", nullptr, nullptr, "vs", "vs_5_0", 0, 0, &code, &errors), "Vertex shader");
+        check(D3DCompile(shader.data(), shader.size(), "OpenReceiverTest", vrDefines, nullptr, "vs", "vs_5_0", 0, 0, &code, &errors), "Vertex shader");
         check(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &vertex), "Vertex shader object");
         code.Reset();
-        if (FAILED(D3DCompile(shader.data(), shader.size(), "OpenReceiverTest", nullptr, nullptr, "ps", "ps_5_0", 0, 0, &code, &errors))) {
+        if (FAILED(D3DCompile(shader.data(), shader.size(), "OpenReceiverTest", vrDefines, nullptr, "ps", "ps_5_0", 0, 0, &code, &errors))) {
             if (errors)
                 std::cerr << static_cast<const char*>(errors->GetBufferPointer()) << '\n';
             throw std::runtime_error("Overlay function does not compile");
@@ -142,7 +176,7 @@ float ps(float4 position : SV_Position) : SV_Target {
     {
         context->UpdateSubresource(constants.Get(), 0, nullptr, light.data(), 0, 0);
         ID3D11ShaderResourceView* views[] = {bindDBL ? transmission.Get() : nullptr, bindDBL ? receiverLight.Get() : nullptr};
-        context->PSSetShaderResources(115, 2, views);
+        context->PSSetShaderResources(VROpenReceiverSlot, 2, views);
         auto* buffer = constants.Get();
         context->PSSetConstantBuffers(0, 1, &buffer);
         auto* rtv = targetView.Get();
@@ -187,7 +221,7 @@ void checkOverlay()
         }
     require(allOnes(fixture.Draw({102.f, -250.f, 40.f, 500.f}, true)), "A different light took the bottle shadow");
     require(allOnes(fixture.Draw({100.f, -250.f, 40.f, 520.f}, true)), "A light with another radius took the bottle shadow");
-    require(allOnes(fixture.Draw({100.f, -250.f, 40.f, 500.f}, false)), "Light changed with nothing bound at t115 and t116");
+    require(allOnes(fixture.Draw({100.f, -250.f, 40.f, 500.f}, false)), "Light changed with nothing bound in the overlay slots");
 }
 }
 
@@ -195,8 +229,9 @@ int main()
 {
     try {
         checkGate();
+        checkSlots();
         checkOverlay();
-        std::cout << "PASS: VR receiver gate; Open overlay reads each eye's half of the double-wide mask, ignores other lights and unbound slots\n";
+        std::cout << "PASS: VR receiver gate; Open overlay uses its VR slots, reads each eye's half of the double-wide mask, ignores other lights and unbound slots\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
