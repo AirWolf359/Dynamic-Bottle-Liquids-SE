@@ -260,6 +260,11 @@ ComPtr<ID3DBlob> LoadPrecompiledShader(const wchar_t* name){
     return code;
 }
 #include "OpticalBuffers.inc"
+#ifdef DBL_SKYRIM_VR
+// TEST ONLY: VROpenShadowDebug.enable clears the Open Shaders transmission to
+// 0.3 instead of 1, so every surface lit by the receiver light goes darker.
+float vrOpenShadowDebugClear=1.f;
+#endif
 #include "BottleProjection.inc"
 #include "NativeOpaqueShadow.inc"
 double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -599,6 +604,13 @@ void ReportShadowMask(const char* outcome){
     if constexpr(vrStereo){
         static std::unordered_set<std::string_view> reported;
         if(reported.emplace(outcome).second)SKSE::log::info("[DBL-VR-shadow] {}",outcome);
+    }
+}
+// TEST ONLY: log each Open Shaders receiver outcome once.
+void ReportOpenShadow(const std::string& outcome){
+    if constexpr(vrStereo){
+        static std::unordered_set<std::string> reported;
+        if(reported.emplace(outcome).second)SKSE::log::info("[DBL-VR-open-test] {}",outcome);
     }
 }
 // Skyrim VR: log each shell refraction outcome once.
@@ -1230,6 +1242,8 @@ struct BottleReceiverMaskBinding {
         if(!pass)return;
         try{
             const bool openReceiver=OpenShadowAtlasBound(ctx);
+            const auto openReport=[&](const std::string& outcome){if(openReceiver)ReportOpenShadow(outcome);};
+            openReport(std::format("Open shadow atlas bound on a receiver draw, first on {}",pass->geometry?pass->geometry->name.c_str():"?"));
             const auto validateMask=[&](){
                 dblui::ReceiverTimer timing(dblui::ReceiverStage::MaskValidation);
                 return NativeSunShadow(ctx,openReceiver);
@@ -1245,14 +1259,14 @@ struct BottleReceiverMaskBinding {
             std::optional<ProjectionReceiverCandidates> candidates;
             auto* modified=bottleProjection.ModifiedMask(frame);
             if(modified){
-                if(openReceiver!=bottleProjection.IsOpenMask(frame)||!affectsDraw())return;
+                if(openReceiver!=bottleProjection.IsOpenMask(frame)||!affectsDraw()){openReport("Stopped: this frame's mask was built for the other path");return;}
             }else{
-                if(!pass->sceneLights||!pass->numLights)return;
+                if(!pass->sceneLights||!pass->numLights){openReport("Stopped: the receiver has no scene lights");return;}
                 dblui::ReceiverTimer timing(dblui::ReceiverStage::LightMatching);
                 point=ProjectionReceiverLight(*pass);
-                if(!point)return;
+                if(!point){openReport("Stopped: no shadow-casting point light on the receiver");return;}
                 candidates=FindProjectionReceiverCandidates(*point);
-                if(!candidates->count)return;
+                if(!candidates->count){openReport("Stopped: no bottle within the receiver light's reach");return;}
             }
 #ifdef DBL_SKYRIM_VR
             // NativeSunShadow attaches the frame's mask to VR draws whose t14 is
@@ -1264,27 +1278,28 @@ struct BottleReceiverMaskBinding {
             if(!VRReceiverMaskUsable(openReceiver,engineMask!=nullptr,openReceiver||!BottleProjection::UnreadableLightList(ctx)))return;
 #endif
             auto mask=validateMask();
-            if(!mask)return;
+            if(!mask){openReport("Stopped: the shadow mask failed validation");return;}
             ComPtr<ID3D11BlendState> blend;
             ctx->OMGetBlendState(&blend,nullptr,nullptr);
             if(blend){
                 D3D11_BLEND_DESC desc{};
                 blend->GetDesc(&desc);
-                if(desc.RenderTarget[0].BlendEnable)return;
+                if(desc.RenderTarget[0].BlendEnable){openReport("Stopped: the receiver draw is blended");return;}
             }
             if(point){
                 if(WaitForPreviousProjectionReceiver(point,candidates->count)){
+                    openReport("Stopped: waiting for the previous frame's receiver");
                     return;
                 }
                 PrepareProjectionReceiver(ctx,*pass,mask.Get(),point,*candidates,openReceiver);
                 modified=bottleProjection.ModifiedMask(frame);
-                if(!modified||!affectsDraw())return;
+                if(!modified||!affectsDraw()){openReport(std::format("Stopped: no mask built ({})",bottleProjection.Status(frame)));return;}
             }
             if(openReceiver){
                 ComPtr<ID3D11ShaderResourceView> reserved[2];
                 ctx->PSGetShaderResources(115,1,&reserved[0]);
                 ctx->PSGetShaderResources(116,1,&reserved[1]);
-                if(reserved[0]||reserved[1])return;
+                if(reserved[0]||reserved[1]){openReport("Stopped: t115 or t116 is already in use");return;}
                 ID3D11ShaderResourceView* views[]{modified,bottleProjection.OpenReceiverLightView()};
                 context->PSSetShaderResources(115,2,views);
                 openBound=true;
@@ -2468,6 +2483,11 @@ void install() {
         vrDiagnostics.Install(reinterpret_cast<ID3D11Device*>(data->forwarder),*reinterpret_cast<void***>(data->context));
         vrDiagnostics.enabled=true;
 #ifdef DBL_SKYRIM_VR
+        // TEST ONLY
+        if(std::filesystem::exists(root/"VROpenShadowDebug.enable")){
+            vrOpenShadowDebugClear=.3f;
+            SKSE::log::info("[DBL-VR-open-test] VROpenShadowDebug.enable: Open Shaders transmission cleared to 0.3");
+        }
         HMODULE module{};
         wchar_t path[MAX_PATH]{};
         if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
