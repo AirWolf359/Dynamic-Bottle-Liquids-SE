@@ -33,14 +33,14 @@ jobs:
     env:
       VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\vcpkg-cache,readwrite
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Restore vcpkg packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: vcpkg-cache
           key: vcpkg-${{ runner.os }}-x64-windows-static-md-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
@@ -69,7 +69,7 @@ jobs:
           Get-ChildItem $shaders | Where-Object { '${{ matrix.vr }}' -eq 'ON' -or $_.BaseName -notlike '*VR' } |
             Copy-Item -Destination package/SKSE/Plugins/DynamicBottleLiquidsSE/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: package/
