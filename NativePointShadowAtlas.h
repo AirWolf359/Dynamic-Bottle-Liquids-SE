@@ -71,6 +71,8 @@ inline bool GetOpenPointShadowTile(ID3D11DeviceContext* context,D3D11_VIEWPORT& 
     if(count!=1||!(viewport.Width>0)||(viewport.Height!=viewport.Width&&viewport.Height!=viewport.Width*.5f)||
        viewport.TopLeftX<0||viewport.TopLeftY<0||viewport.TopLeftX+viewport.Width>float(desc.Width)||
        viewport.TopLeftY+viewport.Height>float(desc.Height))return false;
+    // A tile is part of a larger atlas; a depth texture drawn whole is something else.
+    if(viewport.Width==float(desc.Width)&&viewport.Height==float(desc.Height))return false;
 
     Microsoft::WRL::ComPtr<ID3D11DepthStencilState> state;
     context->OMGetDepthStencilState(&state,nullptr);

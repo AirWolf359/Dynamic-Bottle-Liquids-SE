@@ -4,7 +4,8 @@
 // full-width, half-height viewports. Open Shaders draws point shadows into
 // square tiles of one D16 2D atlas: an omnidirectional light uses two
 // half-height viewports of its tile, a hemisphere light fills it. Each check
-// must accept its own layout only, and only while depth writes are on.
+// must accept its own layout only, and only while depth writes are on. A
+// depth texture drawn whole is not an Open Shaders tile.
 #include "NativePointShadowAtlas.h"
 
 #include <iostream>
@@ -110,6 +111,9 @@ void checkOpen(Device& d)
     require(!d.open(viewport), "Open check accepted a viewport that isn't a paraboloid");
     d.bind(atlas.Get(), 896, 0, 256, 256);
     require(!d.open(viewport), "Open check accepted a viewport outside the atlas");
+    const auto whole = d.depth(512, 512, 1);
+    d.bind(whole.Get(), 0, 0, 512, 512);
+    require(!d.open(viewport), "Open check accepted a depth texture drawn whole");
 }
 }
 
