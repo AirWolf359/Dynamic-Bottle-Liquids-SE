@@ -568,6 +568,9 @@ bool UseNativeEnvironment(RE::BSShaderMaterial::Feature feature,bool cubeBound) 
     return cubeBound&&(feature==F::kEnvironmentMap||feature==F::kMultilayerParallax||feature==F::kEye);
 }
 #include "BottleHookState.h"
+#ifdef DBL_SKYRIM_VR
+#include "VRReceiverGate.h"
+#endif
 #include "NativeGlassBinding.h"
 #include "NativeGlassOrder.h"
 #include "LiquidDrawDistance.h"
@@ -1254,9 +1257,11 @@ struct BottleReceiverMaskBinding {
 #ifdef DBL_SKYRIM_VR
             // NativeSunShadow attaches the frame's mask to VR draws whose t14 is
             // empty. A receiver gets the modified mask only where the engine bound one.
+            // Open Shaders' overlay reads DBL's own slots, so only the
+            // Community Shaders Expanded path needs the engine's mask and light list.
             ComPtr<ID3D11ShaderResourceView> engineMask;
-            ctx->PSGetShaderResources(14,1,&engineMask);
-            if(!engineMask||BottleProjection::UnreadableLightList(ctx))return;
+            if(!openReceiver)ctx->PSGetShaderResources(14,1,&engineMask);
+            if(!VRReceiverMaskUsable(openReceiver,engineMask!=nullptr,openReceiver||!BottleProjection::UnreadableLightList(ctx)))return;
 #endif
             auto mask=validateMask();
             if(!mask)return;
@@ -2413,8 +2418,14 @@ void install() {
     const bool anyFramework=std::any_of(frameworks.begin(),frameworks.end(),[](HMODULE module){return module!=nullptr;});
     // Skyrim VR: the layout checks compile the framework's flat-screen shaders,
     // whose light data differs from the VR build's per-eye layout. Keep them
-    // off until each one is verified in VR.
-    if constexpr(vrStereo)if(anyFramework)SKSE::log::info("[DBL-VR] Shader framework layout checks are off in VR");
+    // off until each one is verified in VR. The Open Shaders receiver check
+    // only reads the overlay's bindings, which are the same in both builds.
+    if constexpr(vrStereo)if(anyFramework){
+        SKSE::log::info("[DBL-VR] Shader framework layout checks are off in VR, except the Open Shaders receiver");
+        openReceiverAtlasSlot=ShaderCompatibility::ProbeOpenReceiver(L"Data/Shaders");
+        if(openReceiverAtlasSlot)
+            SKSE::log::info("[DBL-receiver] Verified Open point-light shader; native atlas at t{}",*openReceiverAtlasSlot);
+    }
     if(!vrStereo&&anyFramework){
         const std::filesystem::path shaders=L"Data/Shaders";
         GlassSceneColor::layout=ShaderCompatibility::ProbeSceneColor(shaders);
