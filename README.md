@@ -112,6 +112,8 @@ The VR DLL is the default build. The command is the same as in [Build and test](
 - `python compile_shaders.py` compiles the SE/AE and VR shaders. Ship only the `*VR.cso` files with the VR release.
 - `-DDBL_SKYRIM_VR=OFF` builds the upstream SE/AE DLL. This fork keeps that code so upstream changes merge cleanly.
 - `-DDBL_VR_DIAGNOSTICS=ON` logs periodic draw-interception counters (`[DBL-VR]`) for troubleshooting.
+- `vcpkg-configuration.json` pins the vcpkg package versions, so the build works with vcpkg installations that require a baseline, such as the one in Visual Studio.
+- GitHub Actions builds the VR and SE/AE DLLs, compiles the shaders and runs the tests on every pull request and every push to `main`. Each run keeps the built DLL and shaders as a downloadable artifact for 14 days.
 
 ## License
 

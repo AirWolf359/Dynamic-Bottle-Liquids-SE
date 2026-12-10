@@ -1,0 +1,76 @@
+# Builds the Skyrim VR and SE/AE DLLs, compiles the shaders and runs the tests
+# on every pull request and every push to main.
+name: Build and test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Skyrim VR
+            vr: "ON"
+            artifact: DynamicBottleLiquidsSE-VR
+          - name: Skyrim SE/AE
+            vr: "OFF"
+            artifact: DynamicBottleLiquidsSE-SE
+    env:
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\vcpkg-cache,readwrite
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ runner.os }}-x64-windows-static-md-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+
+      - name: Configure
+        shell: pwsh
+        run: >
+          cmake -S . -B build -A x64
+          "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
+          -DDBL_SKYRIM_VR=${{ matrix.vr }}
+          -DBUILD_TESTING=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Collect the DLL and shaders
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package/SKSE/Plugins/DynamicBottleLiquidsSE | Out-Null
+          Copy-Item build/Release/DynamicBottleLiquidsSE.dll package/SKSE/Plugins/
+          $shaders = if ('${{ matrix.vr }}' -eq 'ON') { 'build/shaders/*VR.cso' } else { 'build/shaders/*.cso' }
+          Get-ChildItem $shaders | Where-Object { '${{ matrix.vr }}' -eq 'ON' -or $_.BaseName -notlike '*VR' } |
+            Copy-Item -Destination package/SKSE/Plugins/DynamicBottleLiquidsSE/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: package/
+          retention-days: 14
