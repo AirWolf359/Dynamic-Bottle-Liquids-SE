@@ -651,7 +651,7 @@ void ReportPointShadowTarget(ID3D11DeviceContext* ctx){
         }
         ComPtr<ID3D11DepthStencilView> unused;
         D3D11_VIEWPORT vp{};
-        text+=dbl::GetNativePointShadowAtlas(ctx,unused,vp)?" accepted":" rejected";
+        text+=dbl::GetNativePointShadowAtlas(ctx,unused,vp)?" accepted":dbl::GetOpenPointShadowTile(ctx,vp)?" accepted as an Open tile":" rejected";
         if(reported.emplace(text).second)SKSE::log::info("[DBL-VR-open-test] Point shadow target: {}",text);
     }
 }
