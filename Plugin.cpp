@@ -1008,8 +1008,9 @@ void DrawNativeOpaqueShadow(ID3D11DeviceContext* ctx,UINT count,UINT start,INT b
 }
 
 // The lights every scene holds this frame: the active, shadowed and queued
-// arrays, under the lock ProjectionLightChecks reads them with. A draw's own
-// light list is only read through lights listed here.
+// arrays, under the lock ProjectionLightChecks reads them with, and its sun,
+// cloud and directional shadow lights. A draw's own light list is only read
+// through lights listed here.
 LiveLightSet<RE::BSLight> liveSceneLights;
 bool SceneHoldsLight(const RE::BSLight* light){
     liveSceneLights.Refresh(frame,[](auto&& add){
@@ -1020,6 +1021,11 @@ bool SceneHoldsLight(const RE::BSLight* light){
             RE::BSSpinLockGuard lock(runtime.unk1A8);
             for(const auto* lights:{&runtime.activeLights,&runtime.unk148,&runtime.unk160})
                 for(const auto& entry:*lights)add(entry.get());
+            // Draws list these directional lights too. Only the address is
+            // compared, so the incomplete directional shadow type is enough.
+            add(runtime.sunLight);
+            add(runtime.cloudLight);
+            add(reinterpret_cast<const RE::BSLight*>(runtime.shadowDirLight));
         }
     });
     if(liveSceneLights.Holds(light))return true;
