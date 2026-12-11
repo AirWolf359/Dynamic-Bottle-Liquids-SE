@@ -86,6 +86,31 @@ float3 toLocal(float3 position) {
     return mul(position-origin,(float3x3)world)/max(scaleSquared(),1e-8);
 }
 
+#if defined(DBL_PROJECTION_VR)&&!defined(PROJECTION_MASK)
+// Skyrim VR: the engine's shadow mask around the bottle's base, per channel:
+// the largest value at the base centre and four points around it, in both
+// eyes. A shadowed light whose channel is dark here does not reach the bottle,
+// however bright or wide it is. seen stays false when no point is on screen.
+float4 maskAroundBase(float3 base,float ring,float2 viewport,inout bool seen){
+    float4 best=0;
+    [unroll]for(uint eye=0;eye<2;++eye){
+        float4 area=float4(viewport.x*.5*eye,0,viewport.x*.5,viewport.y);
+        [unroll]for(int k=0;k<5;++k){
+            float2 offset=k==0?float2(0,0):k==1?float2(ring,0):k==2?float2(-ring,0):k==3?float2(0,ring):float2(0,-ring);
+            float3 world=mul(NativeWorldEyes[eye],float4(base+float3(offset,0),1));
+            float4 clip=mul(ViewProjEyes[eye],float4(world,1));
+            if(clip.w<=.01)continue;
+            float2 ndc=clip.xy/clip.w;
+            if(any(abs(ndc)>1))continue;
+            int2 pixel=int2(area.xy+(ndc*float2(.5,-.5)+.5)*area.zw);
+            best=max(best,ReceiverShadow.Load(int3(pixel,0)));
+            seen=true;
+        }
+    }
+    return best;
+}
+#endif
+
 // The inverse is evaluated once per rectangle vertex. Reconstruct the actual
 // receiving position from D3D depth in the pixel shader.
 float4 cofactors(float4 a,float4 b,float4 c) {
@@ -115,6 +140,19 @@ void considerLight(float4 nativePosition,float3 color,int channel,bool local,
     if(distanceFromBottle>=radius||distanceFromBottle<=max(Body.x,Body.y)*.6)return;
     color=max(0,color);
     float score=dot(color,float3(.2126,.7152,.0722))*(1-saturate(pow(distanceFromBottle/radius,2)));
+#if defined(DBL_PROJECTION_VR)&&!defined(PROJECTION_MASK)
+    // A shadowed light only counts as far as its mask reaches the bottle, as
+    // the engine lights it. Window lights with a room-wide range otherwise
+    // outscore a hearth that actually lights the bottle.
+    if(channel>=0){
+        bool seen=false;
+        float reach=maskAroundBase(float3(0,0,Body.w-Body.z),max(Body.x,Body.y)*1.5,Screen.xy,seen)[channel];
+        if(seen){
+            if(reach<.05)return;
+            score*=reach;
+        }
+    }
+#endif
     // For the cast-shadow trial prefer a light with a verified receiver mask.
     if(Controls.y>0&&channel>=0)score+=1e4;
     if(score<=best)return;
@@ -541,3 +579,17 @@ ProjectionColor PS(ProjectionVertex input) {
 #endif
 }
 
+
+#if defined(DBL_PROJECTION_VR)&&!defined(PROJECTION_MASK)
+// Skyrim VR: read the shadow mask around one bottle for the CPU, which picks
+// the one light a frame's see-through glass shadow uses. Runs during the
+// bottle's draw, with its world (b2) and camera (b12) constants bound.
+cbuffer LightProbe : register(b6) { float4 ProbeBase; float4 ProbeViewport; uint ProbeSlot; };
+RWBuffer<float4> ProbeResult : register(u0);
+[numthreads(1,1,1)]
+void ProbeCS() {
+    bool seen=false;
+    float4 reach=maskAroundBase(ProbeBase.xyz,ProbeBase.w,ProbeViewport.xy,seen);
+    ProbeResult[ProbeSlot]=seen?reach:float4(-1,-1,-1,-1);
+}
+#endif
