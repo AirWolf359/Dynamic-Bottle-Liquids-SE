@@ -8,6 +8,7 @@ endfunction()
 dbl_test(LiquidTextureAnimationTests)
 dbl_test(LiquidTextureSloshTests)
 dbl_test(FrameCostTests)
+dbl_test(LiveLightSetTests)
 dbl_test(ProfileLoadingTests)
 target_link_libraries(ProfileLoadingTests PRIVATE nlohmann_json::nlohmann_json)
 
