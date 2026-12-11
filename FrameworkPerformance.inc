@@ -297,7 +297,9 @@ void Present(unsigned instances){
         trackedBottles=instances;CloseQueryFrame();Poll();
         static const double ms=[](){LARGE_INTEGER f;QueryPerformanceFrequency(&f);return 1000./f.QuadPart;}();
         for(unsigned i=0;i<4;++i){costs.CPU(i,cpuClock.ticks[i]*ms);cpuClock.ticks[i]=0;}
+        if(receiverTiming.sampled)++receiverTiming.frames;
         costs.Seal();
+        receiverTiming.sampled=costs.Selected();
         const double t=Seconds();
         if(logWindowEnd==0){Reset();logWindowEnd=t+logWindowSeconds;return;} // Skip startup frames.
         if(t<logWindowEnd)return;

@@ -571,6 +571,7 @@ bool UseNativeEnvironment(RE::BSShaderMaterial::Feature feature,bool cubeBound) 
 #include "NativeGlassBinding.h"
 #include "NativeGlassOrder.h"
 #include "LiquidDrawDistance.h"
+#include "LiveLightSet.h"
 struct FittingSample {
     ComPtr<ID3D11Buffer> lighting;
     UINT first{},count{};
@@ -1006,12 +1007,42 @@ void DrawNativeOpaqueShadow(ID3D11DeviceContext* ctx,UINT count,UINT start,INT b
     }
 }
 
+// The lights every scene holds this frame: the active, shadowed and queued
+// arrays, under the lock ProjectionLightChecks reads them with, and its sun,
+// cloud and directional shadow lights. A draw's own light list is only read
+// through lights listed here.
+LiveLightSet<RE::BSLight> liveSceneLights;
+bool SceneHoldsLight(const RE::BSLight* light){
+    liveSceneLights.Refresh(frame,[](auto&& add){
+        static const auto& state=RE::BSShaderManager::State::GetSingleton();
+        for(const auto* scene:state.shadowSceneNode){
+            if(!scene)continue;
+            const auto& runtime=scene->GetRuntimeData();
+            RE::BSSpinLockGuard lock(runtime.unk1A8);
+            for(const auto* lights:{&runtime.activeLights,&runtime.unk148,&runtime.unk160})
+                for(const auto& entry:*lights)add(entry.get());
+            // Draws list these directional lights too. Only the address is
+            // compared, so the incomplete directional shadow type is enough.
+            add(runtime.sunLight);
+            add(runtime.cloudLight);
+            add(reinterpret_cast<const RE::BSLight*>(runtime.shadowDirLight));
+        }
+    });
+    if(liveSceneLights.Holds(light))return true;
+    static bool reported=false;
+    if(light&&!reported){
+        reported=true;
+        SKSE::log::warn("[DBL-light] Skipped a light a draw still listed after the scene released it ({} lights held)",liveSceneLights.Size());
+    }
+    return false;
+}
+
 const RE::BSLight* SingleProjectionPointLight(const RE::BSRenderPass& pass){
     if(!pass.sceneLights)return nullptr;
     const RE::BSLight* point=nullptr;
     for(unsigned i=0;i<pass.numLights;++i){
         const auto* light=pass.sceneLights[i];
-        if(!light||!light->pointLight||!light->light)continue;
+        if(!SceneHoldsLight(light)||!light->pointLight||!light->light)continue;
         if(point)return nullptr;
         point=light;
     }
@@ -1053,7 +1084,7 @@ struct PreferredReceiverLight {
         const UINT shadowCount=std::min<UINT>(static_cast<uint8_t>(active->unk20),active->numLights-1u);
         for(UINT i=1;i<=shadowCount;++i){
             const auto* candidate=active->sceneLights[i];
-            if(!candidate||!candidate->pointLight||!candidate->light)continue;
+            if(!SceneHoldsLight(candidate)||!candidate->pointLight||!candidate->light)continue;
             const auto& runtime=candidate->light->GetLightRuntimeData();
             const float radius=runtime.radius.x;
             if(!(radius>0)||!std::isfinite(radius))continue;
@@ -1076,7 +1107,8 @@ const RE::BSLight* ProjectionReceiverLight(const RE::BSRenderPass& pass){
     // Binding an existing mask only requires membership in this receiver's light list.
     // Bootstrap it on the same receivers when the fireplace is already identified.
     const auto onPass=[&](const RE::BSLight* light){
-        return light&&std::find(pass.sceneLights,pass.sceneLights+pass.numLights,light)!=pass.sceneLights+pass.numLights;
+        return light&&std::find(pass.sceneLights,pass.sceneLights+pass.numLights,light)!=pass.sceneLights+pass.numLights&&
+               SceneHoldsLight(light);
     };
 #ifdef DBL_SKYRIM_VR
     if(const auto* preferred=preferredReceiver.For(frame,HoldingCasters()))return onPass(preferred)?preferred:nullptr;
@@ -1334,7 +1366,7 @@ std::optional<NativeConstantSlice> LightLimitFixCausticLights(ID3D11DeviceContex
     UINT count=0,shadowed=0;
     for(UINT i=1;i<active->numLights&&count<lights.size();++i){
         const auto* light=active->sceneLights[i];
-        if(!light||!light->pointLight||!light->light)continue;
+        if(!SceneHoldsLight(light)||!light->pointLight||!light->light)continue;
         const auto& node=*light->light;
         const auto& runtime=node.GetLightRuntimeData();
         const float radius=runtime.radius.x;
@@ -1444,7 +1476,7 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
             reportedLights=true;
             unsigned points=0;
             for(unsigned i=0;active->sceneLights&&i<active->numLights;++i)
-                if(active->sceneLights[i]&&active->sceneLights[i]->pointLight)++points;
+                if(SceneHoldsLight(active->sceneLights[i])&&active->sceneLights[i]->pointLight)++points;
             SKSE::log::info("[DBL-VR-caustic] First caustic attempt on {}: pass_lights={} point_lights={} may_have_light={} light_mask={} donor={} local_lights={}",
                 g->name.c_str(),active->numLights,points,mayHaveLight,directLightMask,bool(reflection),data.lighting.x>0);
         }
