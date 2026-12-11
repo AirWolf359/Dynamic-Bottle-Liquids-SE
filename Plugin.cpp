@@ -2579,7 +2579,7 @@ void ValidateBottleCoverage(){
 }
 #ifdef DBL_SKYRIM_VR
 // VR fork: upstream release plus the VR build number.
-constexpr REL::Version releaseVersion{DBL_VERSION_MAJOR,DBL_VERSION_MINOR,DBL_VERSION_PATCH,2};
+constexpr REL::Version releaseVersion{DBL_VERSION_MAJOR,DBL_VERSION_MINOR,DBL_VERSION_PATCH,3};
 // SKSE VR calls SKSEPlugin_Query and reports 1.4.15.1, so match the runtime family.
 constexpr bool SkyrimVR(REL::Version runtime){return REL::Module::RuntimeFor(runtime)==REL::Module::Runtime::VR;}
 extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterface* skse, SKSE::PluginInfo* info) {
