@@ -26,7 +26,7 @@ bool HasSharedAtlas() const { return sharedAtlasW&&sharedAtlasH; }
 void ObserveSharedAtlas(ID3D11DeviceContext* ctx){
     ComPtr<ID3D11DepthStencilView> ds;
     D3D11_VIEWPORT vp{};
-    if(!dbl::GetNativePointShadowAtlas(ctx,ds,vp))return;
+    if(!dbl::GetNativePointShadowAtlas(ctx,ds,vp)&&!dbl::GetOpenPointShadowTile(ctx,vp))return;
     sharedAtlasW=UINT(vp.Width);sharedAtlasH=UINT(vp.Height);
 }
 #endif
@@ -53,7 +53,13 @@ void ObserveAtlas(ID3D11DeviceContext* ctx,const RE::BSGeometry* owner,const RE:
         [](const auto& a,const auto& b){return a.seen<b.seen;});
     ComPtr<ID3D11DepthStencilView> ds;
     D3D11_VIEWPORT vp{};
-    if(dbl::GetNativePointShadowAtlas(ctx,ds,vp))*found={owner,point,UINT(vp.Width),UINT(vp.Height),frame};
+#ifdef DBL_SKYRIM_VR
+    // Open Shaders tiles its own atlas; its point shadows are soft too.
+    if(dbl::GetNativePointShadowAtlas(ctx,ds,vp)||dbl::GetOpenPointShadowTile(ctx,vp))
+#else
+    if(dbl::GetNativePointShadowAtlas(ctx,ds,vp))
+#endif
+        *found={owner,point,UINT(vp.Width),UINT(vp.Height),frame};
 #ifdef DBL_SKYRIM_VR
     if(!HasSharedAtlas())ObserveSharedAtlas(ctx);
 #endif
