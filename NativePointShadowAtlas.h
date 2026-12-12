@@ -2,6 +2,10 @@
 
 #include <d3d11.h>
 #include <wrl/client.h>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
 
 namespace dbl {
 // Utility point shadows use one writable D16 array slice, split into two
@@ -80,5 +84,16 @@ inline bool GetOpenPointShadowTile(ID3D11DeviceContext* context,D3D11_VIEWPORT& 
     D3D11_DEPTH_STENCIL_DESC stencil{};
     state->GetDesc(&stencil);
     return stencil.DepthEnable&&stencil.DepthWriteMask==D3D11_DEPTH_WRITE_MASK_ALL;
+}
+
+// Whether the installed shaders draw point-light shadows into Open Shaders'
+// atlas. Then the engine shadow mask's channels say nothing about where a
+// point light reaches. Open Shaders ships its DLL as CommunityShaders.dll, so
+// the DLL name cannot tell it apart from Community Shaders Expanded.
+inline bool ShadersUseOpenPointShadowAtlas(const std::filesystem::path& shaders){
+    std::ifstream file(shaders/"LightLimitFix"/"LightLimitFix.hlsli",std::ios::binary);
+    if(!file)return false;
+    const std::string text{std::istreambuf_iterator<char>(file),std::istreambuf_iterator<char>()};
+    return text.find("ShadowAtlasTex")!=std::string::npos;
 }
 }

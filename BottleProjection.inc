@@ -84,7 +84,7 @@ struct BottleProjection {
         // Without the probe the glass shadow keeps choosing by brightness and range.
         // Open Shaders draws point-light shadows in its own atlas, so the
         // engine mask's channels say nothing about where a light reaches.
-        maskReach=!GetModuleHandleW(L"OpenShaders.dll");
+        maskReach=!dbl::ShadersUseOpenPointShadowAtlas(L"Data/Shaders");
         if(!maskReach)SKSE::log::info("[DBL-VR-receiver] Light reach off: Open Shaders keeps point-light shadows outside the engine mask");
         else try{
             InitializeProbe(device,directory);
