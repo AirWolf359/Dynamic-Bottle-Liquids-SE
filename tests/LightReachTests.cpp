@@ -164,7 +164,7 @@ void checkProbeShader()
     ComPtr<ID3D11Buffer> staging;
     check(device->CreateBuffer(&stagingDesc, nullptr, &staging));
 
-    auto probe = [&](float baseZ, UINT slot) {
+    auto probe = [&](float baseZ, UINT slot, bool bindMask = true) {
         struct { float base[4], viewport[4]; UINT slot, pad[3]; } data{ { 0, 0, baseZ, 1 }, { float(width), float(height), 0, 0 }, slot, {} };
         auto probeBuffer = constants(&data, sizeof(data));
         ID3D11Buffer* buffers[]{ worldBuffer.Get() };
@@ -173,7 +173,7 @@ void checkProbeShader()
         context->CSSetConstantBuffers(6, 1, &p);
         auto* f = frameBuffer.Get();
         context->CSSetConstantBuffers(12, 1, &f);
-        auto* view = maskView.Get();
+        auto* view = bindMask ? maskView.Get() : nullptr;
         context->CSSetShaderResources(2, 1, &view);
         auto* uav = resultView.Get();
         context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
@@ -193,6 +193,10 @@ void checkProbeShader()
         "The probe must take the largest mask value per channel over both eyes, past a dark centre");
     const auto hidden = probe(-10, 5);
     require(hidden[0] < 0 && hidden[1] < 0 && hidden[2] < 0 && hidden[3] < 0, "A bottle behind the camera must read as unseen");
+    // Under Open Shaders no mask is bound; a visible bottle must then read as
+    // unseen, so the caustic keeps every shadowed light.
+    const auto unbound = probe(0, 6, false);
+    require(unbound[0] < 0 && unbound[1] < 0 && unbound[2] < 0 && unbound[3] < 0, "Without a bound mask the probe must read as unseen");
 }
 }
 

@@ -90,9 +90,13 @@ float3 toLocal(float3 position) {
 // Skyrim VR: the engine's shadow mask around the bottle's base, per channel:
 // the largest value at the base centre and four points around it, in both
 // eyes. A shadowed light whose channel is dark here does not reach the bottle,
-// however bright or wide it is. seen stays false when no point is on screen.
+// however bright or wide it is. seen stays false when no point is on screen,
+// or when no mask is bound (Open Shaders keeps point-light shadows elsewhere).
 float4 maskAroundBase(float3 base,float ring,float2 viewport,inout bool seen){
     float4 best=0;
+    uint width,height;
+    ReceiverShadow.GetDimensions(width,height);
+    if(width==0||height==0)return best;
     [unroll]for(uint eye=0;eye<2;++eye){
         float4 area=float4(viewport.x*.5*eye,0,viewport.x*.5,viewport.y);
         [unroll]for(int k=0;k<5;++k){

@@ -82,7 +82,11 @@ struct BottleProjection {
         check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&maskPixel));
 #ifdef DBL_SKYRIM_VR
         // Without the probe the glass shadow keeps choosing by brightness and range.
-        try{
+        // Open Shaders draws point-light shadows in its own atlas, so the
+        // engine mask's channels say nothing about where a light reaches.
+        maskReach=!GetModuleHandleW(L"OpenShaders.dll");
+        if(!maskReach)SKSE::log::info("[DBL-VR-receiver] Light reach off: Open Shaders keeps point-light shadows outside the engine mask");
+        else try{
             InitializeProbe(device,directory);
         }catch(const std::exception& e){
             probeShader.Reset();
@@ -519,6 +523,7 @@ private:
         bool pending{};
     };
     ComPtr<ID3D11ComputeShader> probeShader;
+    bool maskReach=true;
     std::array<ComPtr<ID3D11Buffer>,probeSlots> probeConstants;
     ComPtr<ID3D11Buffer> probeResult;
     ComPtr<ID3D11UnorderedAccessView> probeResultView;
@@ -704,11 +709,12 @@ private:
         ctx->PSSetShaderResources(0,3,inputs);
 #ifdef DBL_SKYRIM_VR
         // The VR caustic's vertex shader reads the mask at the bottle to skip
-        // shadowed lights that do not reach it.
+        // shadowed lights that do not reach it; with no mask bound it keeps
+        // every light.
         ComPtr<ID3D11ShaderResourceView> oldVertexMask;
         if(!writingMask){
             ctx->VSGetShaderResources(2,1,&oldVertexMask);
-            auto* vertexMask=shadow.Get();ctx->VSSetShaderResources(2,1,&vertexMask);
+            auto* vertexMask=maskReach?shadow.Get():nullptr;ctx->VSSetShaderResources(2,1,&vertexMask);
         }
 #endif
         ComPtr<ID3DUserDefinedAnnotation> annotation;
