@@ -60,6 +60,9 @@ struct BottleProjection {
         for(auto& caster:casters)caster.size=0;
 #ifdef DBL_SKYRIM_VR
         mergedFrame=~0ull;mergedCount=0;
+        reach.Clear();
+        probeFrame=~0ull;probeCount=0;
+        for(auto& batch:probeBatches)batch.pending=false;
 #endif
         receiverCasterLightFrame=~0ull;
         tiles={};atlasSizes={};tileBuilds=tileHits=0;
@@ -77,6 +80,19 @@ struct BottleProjection {
         check(device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&maskVertex));
         check(D3DReadFileToBlob((directory/(vrStereo?"BottleShadowMaskPSVR.cso":"BottleShadowMaskPS.cso")).c_str(),code.ReleaseAndGetAddressOf()));
         check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&maskPixel));
+#ifdef DBL_SKYRIM_VR
+        // Without the probe the glass shadow keeps choosing by brightness and range.
+        // Open Shaders draws point-light shadows in its own atlas, so the
+        // engine mask's channels say nothing about where a light reaches.
+        maskReach=!dbl::ShadersUseOpenPointShadowAtlas(L"Data/Shaders");
+        if(!maskReach)SKSE::log::info("[DBL-VR-receiver] Light reach off: Open Shaders keeps point-light shadows outside the engine mask");
+        else try{
+            InitializeProbe(device,directory);
+        }catch(const std::exception& e){
+            probeShader.Reset();
+            SKSE::log::warn("[DBL-VR-receiver] Light reach probe unavailable: {}",e.what());
+        }
+#endif
 
         D3D11_BUFFER_DESC bufferDesc{};
         bufferDesc.ByteWidth=sizeof(Constants);
@@ -399,6 +415,83 @@ struct BottleProjection {
         NativeConstantSlice slice;slice.buffer=llfLights;slice.first=0;slice.count=llfRegisters;
         return slice;
     }
+
+    // Skyrim VR: the see-through glass shadow takes one light a frame, chosen
+    // on the CPU. Brightness and range alone let a window light with a
+    // room-wide range win at bottles its shadow never reaches. During a
+    // bottle's draw, read the engine's shadow mask around its base for every
+    // channel; the result comes back a few frames later.
+    static constexpr UINT probeSlots=8,probeRing=4;
+    using ReachTable=LightReachTable<RE::BSGeometry,RE::BSLight>;
+    std::optional<float> LightReach(const RE::BSGeometry* body,const RE::BSLight* light,uint64_t frame) const {
+        return reach.Reach(body,light,frame);
+    }
+    // base: the bottle's local base centre (xyz) and the ring radius around it (w).
+    // channels: the light on each mask channel in this draw.
+    void ProbeLightReach(ID3D11DeviceContext* ctx,const RE::BSGeometry* body,uint64_t frame,const V4& base,
+                         const std::array<const RE::BSLight*,4>& channels,bool priority){
+        if(!probeShader||!body)return;
+        RollProbes(ctx,frame);
+        if(probeCount==probeSlots||(!priority&&reach.ProbedWithin(body,frame,15)))return;
+        if(std::none_of(channels.begin(),channels.end(),[](const RE::BSLight* l){return l!=nullptr;}))return;
+        const auto* renderer=RE::BSGraphics::Renderer::GetRendererData();
+        if(!renderer)return;
+        const auto& mask=renderer->renderTargets[RE::RENDER_TARGET::kSHADOW_MASK];
+        auto* maskView=reinterpret_cast<ID3D11ShaderResourceView*>(mask.SRV);
+        if(!maskView||!mask.texture)return;
+        ComPtr<ID3D11RenderTargetView> target;
+        ComPtr<ID3D11DepthStencilView> depthView;
+        ctx->OMGetRenderTargets(1,&target,&depthView);
+        if(!depthView)return;
+        ComPtr<ID3D11Resource> depthResource;depthView->GetResource(&depthResource);
+        ComPtr<ID3D11Texture2D> depth;
+        if(FAILED(depthResource.As(&depth)))return;
+        D3D11_TEXTURE2D_DESC depthDesc{},maskDesc{};
+        depth->GetDesc(&depthDesc);mask.texture->GetDesc(&maskDesc);
+        if(maskDesc.Width!=depthDesc.Width||maskDesc.Height!=depthDesc.Height)return;
+        const auto viewport=WorldViewport(ctx,depthDesc);
+        if(!viewport)return;
+        ComPtr<ID3D11DeviceContext1> ranged;
+        if(FAILED(ctx->QueryInterface(IID_PPV_ARGS(&ranged))))return;
+        NativeConstantSlice bodyWorld,camera;
+        bodyWorld.Read(ctx,ranged.Get(),true,2);
+        camera.Read(ctx,ranged.Get(),true,12);
+        if(!bodyWorld.Contains(worldRegisters)||!camera.Contains(frameRegisters))return;
+
+        const UINT slot=probeCount;
+        const ProbeConstants data{base,{viewport->x,viewport->y,0,0},slot,{}};
+        ctx->UpdateSubresource(probeConstants[slot].Get(),0,nullptr,&data,0,0);
+        // Save the compute state the probe replaces.
+        ComPtr<ID3D11ComputeShader> oldShader;
+        ID3D11ClassInstance* classes[256]{};UINT classCount=256;
+        ctx->CSGetShader(&oldShader,classes,&classCount);
+        ComPtr<ID3D11ShaderResourceView> oldMask;ctx->CSGetShaderResources(2,1,&oldMask);
+        ComPtr<ID3D11UnorderedAccessView> oldResult;ctx->CSGetUnorderedAccessViews(0,1,&oldResult);
+        const UINT bufferSlots[]={2,6,12};
+        ComPtr<ID3D11Buffer> oldBuffers[3];UINT oldFirst[3]{},oldCount[3]{};
+        for(int i=0;i<3;++i)ranged->CSGetConstantBuffers1(bufferSlots[i],1,&oldBuffers[i],&oldFirst[i],&oldCount[i]);
+
+        auto* worldBuffer=bodyWorld.buffer.Get();ranged->CSSetConstantBuffers1(2,1,&worldBuffer,&bodyWorld.first,&bodyWorld.count);
+        auto* cameraBuffer=camera.buffer.Get();ranged->CSSetConstantBuffers1(12,1,&cameraBuffer,&camera.first,&camera.count);
+        auto* probeBuffer=probeConstants[slot].Get();ctx->CSSetConstantBuffers(6,1,&probeBuffer);
+        ctx->CSSetShaderResources(2,1,&maskView);
+        auto* result=probeResultView.Get();ctx->CSSetUnorderedAccessViews(0,1,&result,nullptr);
+        ctx->CSSetShader(probeShader.Get(),nullptr,0);
+        {
+            dblui::GPUCost timing(ctx,dblui::GPUStage::CausticReceiver);
+            ctx->Dispatch(1,1,1);
+        }
+        auto* restoreResult=oldResult.Get();UINT keep=~0u;
+        ctx->CSSetUnorderedAccessViews(0,1,&restoreResult,&keep);
+        auto* restoreMask=oldMask.Get();ctx->CSSetShaderResources(2,1,&restoreMask);
+        for(int i=0;i<3;++i){auto* b=oldBuffers[i].Get();ranged->CSSetConstantBuffers1(bufferSlots[i],1,&b,&oldFirst[i],&oldCount[i]);}
+        ctx->CSSetShader(oldShader.Get(),classes,classCount);
+        for(UINT i=0;i<classCount;++i)if(classes[i])classes[i]->Release();
+
+        probeSamples[slot]={body,frame,channels,{}};
+        ++probeCount;
+        reach.MarkProbed(body,frame);
+    }
 #endif
     // Skyrim VR: Light Limit Fix empties the per-object light arrays, and the
     // mask then reads its light list (t35). The VR mask reads Community Shaders
@@ -419,6 +512,72 @@ struct BottleProjection {
     }
 
 private:
+#ifdef DBL_SKYRIM_VR
+    struct ProbeConstants { V4 base,viewport; UINT slot,pad[3]; };
+    static_assert(sizeof(ProbeConstants)==48);
+    struct ProbeBatch {
+        ComPtr<ID3D11Buffer> staging;
+        uint64_t frame=~0ull;
+        UINT count{};
+        std::array<ReachTable::Sample,probeSlots> samples{};
+        bool pending{};
+    };
+    ComPtr<ID3D11ComputeShader> probeShader;
+    bool maskReach=true;
+    std::array<ComPtr<ID3D11Buffer>,probeSlots> probeConstants;
+    ComPtr<ID3D11Buffer> probeResult;
+    ComPtr<ID3D11UnorderedAccessView> probeResultView;
+    std::array<ProbeBatch,probeRing> probeBatches;
+    std::array<ReachTable::Sample,probeSlots> probeSamples{};
+    uint64_t probeFrame=~0ull;
+    UINT probeCount=0,probeNext=0;
+    ReachTable reach;
+
+    void InitializeProbe(ID3D11Device* device,const std::filesystem::path& directory){
+        ComPtr<ID3DBlob> code;
+        check(D3DReadFileToBlob((directory/"BottleLightProbeCSVR.cso").c_str(),&code));
+        check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&probeShader));
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth=sizeof(ProbeConstants);desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        for(auto& buffer:probeConstants)check(device->CreateBuffer(&desc,nullptr,&buffer));
+        desc.ByteWidth=16*probeSlots;desc.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
+        check(device->CreateBuffer(&desc,nullptr,&probeResult));
+        D3D11_UNORDERED_ACCESS_VIEW_DESC view{};
+        view.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;view.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;
+        view.Buffer.NumElements=probeSlots;
+        check(device->CreateUnorderedAccessView(probeResult.Get(),&view,&probeResultView));
+        desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        for(auto& batch:probeBatches)check(device->CreateBuffer(&desc,nullptr,&batch.staging));
+    }
+
+    // At a new frame: queue the last frame's results for readback and read
+    // any that the GPU has finished, without waiting.
+    void RollProbes(ID3D11DeviceContext* ctx,uint64_t frame){
+        if(probeFrame==frame)return;
+        if(probeFrame!=~0ull&&probeCount){
+            auto& batch=probeBatches[probeNext];
+            probeNext=(probeNext+1)%probeRing;
+            ctx->CopyResource(batch.staging.Get(),probeResult.Get());
+            batch.frame=probeFrame;batch.count=probeCount;batch.samples=probeSamples;batch.pending=true;
+        }
+        probeFrame=frame;probeCount=0;
+        for(auto& batch:probeBatches){
+            if(!batch.pending)continue;
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            const HRESULT result=ctx->Map(batch.staging.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&mapped);
+            if(result==DXGI_ERROR_WAS_STILL_DRAWING)continue;
+            batch.pending=false;
+            if(FAILED(result))continue;
+            const auto* values=static_cast<const float*>(mapped.pData);
+            for(UINT i=0;i<batch.count;++i){
+                auto sample=batch.samples[i];
+                std::copy_n(values+4*i,4,sample.reach.begin());
+                reach.Store(sample);
+            }
+            ctx->Unmap(batch.staging.Get(),0);
+        }
+    }
+#endif
     void EnsureDepthSnapshot(ID3D11Device* device,D3D11_TEXTURE2D_DESC depthDesc,
                              const D3D11_SHADER_RESOURCE_VIEW_DESC& viewDesc){
         auto oldFormat=DXGI_FORMAT_UNKNOWN;
@@ -548,6 +707,16 @@ private:
         ID3D11ShaderResourceView* inputs[]={writingMask?currentDepth.Get():receiverDepth.Get(),
                                           writingMask?nullptr:currentDepth.Get(),writingMask?nullptr:shadow.Get()};
         ctx->PSSetShaderResources(0,3,inputs);
+#ifdef DBL_SKYRIM_VR
+        // The VR caustic's vertex shader reads the mask at the bottle to skip
+        // shadowed lights that do not reach it; with no mask bound it keeps
+        // every light.
+        ComPtr<ID3D11ShaderResourceView> oldVertexMask;
+        if(!writingMask){
+            ctx->VSGetShaderResources(2,1,&oldVertexMask);
+            auto* vertexMask=maskReach?shadow.Get():nullptr;ctx->VSSetShaderResources(2,1,&vertexMask);
+        }
+#endif
         ComPtr<ID3DUserDefinedAnnotation> annotation;
         ctx->QueryInterface(IID_PPV_ARGS(&annotation));
         const bool marked=annotation&&annotation->GetStatus();
@@ -573,6 +742,9 @@ private:
             }else ctx->Draw(4,0);
         }
         if(marked)annotation->EndEvent();
+#ifdef DBL_SKYRIM_VR
+        if(!writingMask){auto* old=oldVertexMask.Get();ctx->VSSetShaderResources(2,1,&old);}
+#endif
         if(writingMask){
             auto* old=previousCluster.Get();ctx->VSSetShaderResources(35,1,&old);
             previousStrict.Bind(ctx,ranged.Get(),true,3);

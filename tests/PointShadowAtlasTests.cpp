@@ -117,9 +117,30 @@ void checkOpen(Device& d)
 }
 }
 
+// Open Shaders ships CommunityShaders.dll like Community Shaders Expanded, so
+// the light-reach gate reads the shaders: only Open Shaders declares the atlas.
+void checkShaderDetection()
+{
+    const auto root = std::filesystem::temp_directory_path() / "DBLPointShadowAtlasTests";
+    std::filesystem::remove_all(root);
+    const auto write = [&](const char* folder, const char* text) {
+        const auto dir = root / folder / "LightLimitFix";
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / "LightLimitFix.hlsli") << text;
+        return root / folder;
+    };
+    const auto open = write("open", "Texture2D<float> ShadowAtlasTex : register(t104);\n");
+    const auto expanded = write("expanded", "StructuredBuffer<LightData> lights : register(t50);\n");
+    require(dbl::ShadersUseOpenPointShadowAtlas(open), "Open Shaders' atlas declaration must be detected");
+    require(!dbl::ShadersUseOpenPointShadowAtlas(expanded), "Shaders without the atlas must keep light reach");
+    require(!dbl::ShadersUseOpenPointShadowAtlas(root / "missing"), "Missing shaders must keep light reach");
+    std::filesystem::remove_all(root);
+}
+
 int main()
 {
     try {
+        checkShaderDetection();
         Device device;
         checkNative(device);
         checkOpen(device);

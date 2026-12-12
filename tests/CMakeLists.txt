@@ -9,6 +9,8 @@ dbl_test(LiquidTextureAnimationTests)
 dbl_test(LiquidTextureSloshTests)
 dbl_test(FrameCostTests)
 dbl_test(LiveLightSetTests)
+dbl_test(LightReachTests)
+target_link_libraries(LightReachTests PRIVATE d3d11)
 dbl_test(ProfileLoadingTests)
 target_link_libraries(ProfileLoadingTests PRIVATE nlohmann_json::nlohmann_json)
 
@@ -33,5 +35,5 @@ set(shader_output "${PROJECT_BINARY_DIR}/shaders")
 add_test(NAME CompileProductionShaders
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/compile_shaders.py" --output "${shader_output}")
 set_tests_properties(CompileProductionShaders PROPERTIES FIXTURES_SETUP ProductionShaders TIMEOUT 1200)
-set_tests_properties(BottleProjectionTests OpticalComposeTests PROPERTIES
+set_tests_properties(BottleProjectionTests OpticalComposeTests LightReachTests PROPERTIES
     FIXTURES_REQUIRED ProductionShaders WORKING_DIRECTORY "${shader_output}" TIMEOUT 60)

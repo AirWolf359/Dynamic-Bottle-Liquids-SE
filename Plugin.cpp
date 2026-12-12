@@ -30,6 +30,7 @@
 #include "NativePointShadowAtlas.h"
 #include "TmdShellCoverage.h"
 #include "ProjectionLightChecks.h"
+#include "LightReach.h"
 #include "SoftParticleReplay.h"
 #include "RefractionViewport.h"
 #include <chrono>
@@ -1056,7 +1057,9 @@ const RE::BSLight* SingleProjectionPointLight(const RE::BSRenderPass& pass){
 // The see-through shadow covers one light a frame. Taking whichever light the
 // first receiver lists let a dim room-wide light replace the hearth. Prefer the
 // shadowed light that lights the bottles most, from the previous frame's bottle
-// draws. Another light must stay clearly brighter, or the chosen one stay
+// draws, weighted by how far its shadow mask reaches each bottle (a window
+// light's range covers the room, but walls keep it from most of it). Another
+// light must stay clearly brighter, or the chosen one stay
 // unseen, for hold frames before the choice changes, so brief changes such as
 // lightning do not make the shadow pop.
 struct PreferredReceiverLight {
@@ -1096,7 +1099,13 @@ struct PreferredReceiverLight {
             const float brightness=(.2126f*runtime.diffuse.red+.7152f*runtime.diffuse.green+.0722f*runtime.diffuse.blue)*
                                    runtime.fade*candidate->lodDimmer;
             const float q=distance/radius;
-            const float value=brightness*(1-q*q);
+            float value=brightness*(1-q*q);
+            // Count a light only as far as its shadow mask reaches the bottle,
+            // as the engine lights it. Without a reading, keep the estimate.
+            if(const auto reach=bottleProjection.LightReach(&g,candidate,now)){
+                if(*reach<.05f)continue;
+                value*=*reach;
+            }
             if(value>bestScore){bestScore=value;best=candidate;}
             if(candidate==chosen)chosenScore=std::max(chosenScore,value);
         }
@@ -1105,6 +1114,25 @@ struct PreferredReceiverLight {
         return noteFrame!=~0ull&&(noteFrame+4>=now||holding)?chosen:nullptr;
     }
 } preferredReceiver;
+
+// The light on each shadow mask channel in a draw: the first numShadowLights
+// point lights after scene light 0. The channel is the VR BSShadowLight's
+// maskIndex (0x580).
+std::array<const RE::BSLight*,4> ShadowMaskChannels(const RE::BSRenderPass& pass){
+    std::array<const RE::BSLight*,4> channels{};
+    if(!pass.sceneLights||pass.numLights<2)return channels;
+    const UINT shadowCount=std::min<UINT>(static_cast<uint8_t>(pass.unk20),pass.numLights-1u);
+    for(UINT i=1;i<=shadowCount;++i){
+        const auto* light=pass.sceneLights[i];
+        if(!SceneHoldsLight(light)||!light->pointLight)continue;
+        const auto mask=*reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(light)+0x580);
+        if(mask<4)channels[mask]=light;
+    }
+    return channels;
+}
+
+// Caustic slots for the bottles nearest the player, not the first to draw.
+NearestSlots<RE::BSGeometry,BottleProjection::maxPerFrame> causticSlots;
 #endif
 const RE::BSLight* ProjectionReceiverLight(const RE::BSRenderPass& pass){
     // Binding an existing mask only requires membership in this receiver's light list.
@@ -1470,6 +1498,14 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
 #ifdef DBL_SKYRIM_VR
     preferredReceiver.Note(*g,frame);
     HoldCaster(g,data);
+    if(active){
+        // Read the mask around this bottle for later light choices. Bottles
+        // that had a glass shadow lately are read every frame; others in turn.
+        const bool priority=std::find(shadowedBodies.begin(),shadowedBodies.end(),g)!=shadowedBodies.end()||
+            std::find(previousShadowedBodies.begin(),previousShadowedBodies.end(),g)!=previousShadowedBodies.end();
+        const V4 base{0,0,data.body.w-data.body.z,std::max(data.body.x,data.body.y)*1.5f};
+        bottleProjection.ProbeLightReach(ctx,g,frame,base,ShadowMaskChannels(*active),priority);
+    }
 #endif
     static bool loggedCaster=false;
     if(!loggedCaster){
@@ -1507,6 +1543,7 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
         // Nearby targets are fixed for the frame.
         const bool multiple=bool(nearbyProjections[1].body);
 #ifdef DBL_SKYRIM_VR
+        if(mayHaveLight&&!causticSlots.Allow(g,PlayerDistance(*g),frame,bottleProjection.CausticCount(frame)))return;
         const auto llfLights=renderer?LightLimitFixCausticLights(ctx,*g,data):std::nullopt;
         bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight,
                                  llfLights?&*llfLights:nullptr);
