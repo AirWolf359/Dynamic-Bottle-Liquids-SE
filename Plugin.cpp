@@ -34,6 +34,7 @@
 #include "TmdShellCoverage.h"
 #include "ProjectionLightChecks.h"
 #include "LightReach.h"
+#include "VRAtlasLights.h"
 #include "SoftParticleReplay.h"
 #include "RefractionViewport.h"
 #include "CompatibilityPolicy.h"
@@ -1398,6 +1399,7 @@ struct PreferredReceiverLight {
                 if(*reach<.05f)continue;
                 value*=*reach;
             }
+            if(!bottleProjection.EngineMaskHasPointShadows())value*=AtlasLightWeight(radius);
             if(value>bestScore){bestScore=value;best=candidate;}
             if(candidate==chosen)chosenScore=std::max(chosenScore,value);
         }
@@ -1730,7 +1732,10 @@ const RE::BSRenderPass* LiveReceiverPass(ID3D11DeviceContext* ctx,UINT count){
 // scene lights. Scene light 0 is the sun or ambient; the first numShadowLights
 // point lights after it cast shadows. The shadow mask channel is the VR
 // BSShadowLight's maskIndex (0x580; 0x520 in SE).
-std::optional<NativeConstantSlice> LightLimitFixCausticLights(ID3D11DeviceContext* ctx,const RE::BSGeometry& g,BottleProjection::Constants& data){
+// With Open Shaders the mask holds no point-light shadows: hand over the one
+// chosen light without a channel, and set ignoreMask.
+std::optional<NativeConstantSlice> LightLimitFixCausticLights(ID3D11DeviceContext* ctx,const RE::BSGeometry& g,BottleProjection::Constants& data,bool& ignoreMask){
+    ignoreMask=false;
     ComPtr<ID3D11ShaderResourceView> cluster;
     ctx->PSGetShaderResources(35,1,&cluster);
     if(!cluster||!active||!active->sceneLights||active->numLights<2)return std::nullopt;
@@ -1739,6 +1744,7 @@ std::optional<NativeConstantSlice> LightLimitFixCausticLights(ID3D11DeviceContex
     if(!(scale>0))return std::nullopt;
     const UINT shadowCount=std::min<UINT>(static_cast<uint8_t>(active->unk20),active->numLights-1u);
     std::array<BottleProjection::LocalLight,7> lights{};
+    std::array<AtlasLight,7> choices{};
     UINT count=0,shadowed=0;
     for(UINT i=1;i<active->numLights&&count<lights.size();++i){
         const auto* light=active->sceneLights[i];
@@ -1762,9 +1768,19 @@ std::optional<NativeConstantSlice> LightLimitFixCausticLights(ID3D11DeviceContex
         const float fade=runtime.fade*light->lodDimmer;
         out.color[0]=runtime.diffuse.red*fade;out.color[1]=runtime.diffuse.green*fade;out.color[2]=runtime.diffuse.blue*fade;
         out.channel=channel;
+        choices[count-1]={light,radius,offset.Length(),
+            .2126f*out.color[0]+.7152f*out.color[1]+.0722f*out.color[2],i<=shadowCount};
         if(channel>=0)++shadowed;
     }
     if(!count)return std::nullopt;
+    if(!bottleProjection.EngineMaskHasPointShadows()){
+        const auto pick=PickAtlasCausticLight({choices.data(),count},preferredReceiver.chosen);
+        if(pick<count){
+            lights[0]=lights[pick];lights[0].channel=-1;
+            count=1;shadowed=0;
+            ignoreMask=true;
+        }
+    }
     auto slice=bottleProjection.LocalLightConstants(ctx,lights.data(),count,shadowed);
     if(!slice)return std::nullopt;
     data.lighting.x=1;
@@ -1870,9 +1886,11 @@ void PrepareBottleProjection(ID3D11DeviceContext* ctx,const RE::BSGeometry* g,co
         const bool multiple=bool(nearbyProjections[1].body);
 #ifdef DBL_SKYRIM_VR
         if(mayHaveLight&&!causticSlots.Allow(g,PlayerDistance(*g),frame,bottleProjection.CausticCount(frame)))return;
-        const auto llfLights=renderer?LightLimitFixCausticLights(ctx,*g,data):std::nullopt;
-        bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight,
-                                 llfLights?&*llfLights:nullptr);
+        bool ignoreMask=false;
+        const auto llfLights=renderer?LightLimitFixCausticLights(ctx,*g,data,ignoreMask):std::nullopt;
+        ignoreMask=ignoreMask&&llfLights;
+        bottleProjection.Prepare(ctx,renderer,g,frame,data,ignoreMask?nullptr:reflection,directLightMask,useReceiver&&!ignoreMask,multiple,
+                                 freshCapture,mayHaveLight,llfLights?&*llfLights:nullptr,ignoreMask);
 #else
         bottleProjection.Prepare(ctx,renderer,g,frame,data,reflection,directLightMask,useReceiver,multiple,freshCapture,mayHaveLight);
 #endif
