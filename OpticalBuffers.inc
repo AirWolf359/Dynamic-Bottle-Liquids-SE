@@ -1,50 +1,82 @@
 // Engine state changed by the producer/compositor is restored on every exit.
 struct OpticalState {
     ID3D11DeviceContext* c;
-    ID3D11RenderTargetView* rt[8]{};ComPtr<ID3D11DepthStencilView> ds;
+    OMTargetsGuard om;
     ID3D11ShaderResourceView* resources[16]{};ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11VertexShader> vertex;ComPtr<ID3D11PixelShader> pixel;ComPtr<ID3D11GeometryShader> geometry;
+    ComPtr<ID3D11HullShader> hull;ComPtr<ID3D11DomainShader> domain;
     ID3D11ClassInstance* vertexClasses[D3D11_SHADER_MAX_INTERFACES]{},*pixelClasses[D3D11_SHADER_MAX_INTERFACES]{},*geometryClasses[D3D11_SHADER_MAX_INTERFACES]{};
+    ID3D11ClassInstance* hullClasses[D3D11_SHADER_MAX_INTERFACES]{},*domainClasses[D3D11_SHADER_MAX_INTERFACES]{};
     UINT vertexCount=D3D11_SHADER_MAX_INTERFACES,pixelCount=D3D11_SHADER_MAX_INTERFACES,geometryCount=D3D11_SHADER_MAX_INTERFACES;
-    ComPtr<ID3D11InputLayout> input;D3D11_PRIMITIVE_TOPOLOGY topology;
+    UINT hullCount=D3D11_SHADER_MAX_INTERFACES,domainCount=D3D11_SHADER_MAX_INTERFACES;
+    bool queryClasses=true;
+    ComPtr<ID3D11Predicate> predicate;BOOL predicateValue=FALSE;
+    ComPtr<ID3D11InputLayout> input;D3D11_PRIMITIVE_TOPOLOGY topology=D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
     ComPtr<ID3D11BlendState> blendState;ComPtr<ID3D11DepthStencilState> depthState;ComPtr<ID3D11RasterizerState> rasterState;
-    FLOAT factors[4]{};UINT mask{},stencil{},viewportCount=16;D3D11_VIEWPORT viewports[16]{};
-    explicit OpticalState(ID3D11DeviceContext* ctx):c(ctx){
-        c->OMGetRenderTargets(8,rt,&ds);c->PSGetShaderResources(0,16,resources);c->PSGetSamplers(0,1,&sampler);
-        c->VSGetShader(&vertex,vertexClasses,&vertexCount);c->PSGetShader(&pixel,pixelClasses,&pixelCount);c->GSGetShader(&geometry,geometryClasses,&geometryCount);
-        c->IAGetInputLayout(&input);c->IAGetPrimitiveTopology(&topology);c->RSGetViewports(&viewportCount,viewports);
+    FLOAT factors[4]{};UINT mask{},stencil{},viewportCount=16,scissorCount=16;
+    D3D11_VIEWPORT viewports[16]{};D3D11_RECT scissors[16]{};
+    explicit OpticalState(ID3D11DeviceContext* ctx):c(ctx),om(ctx),queryClasses(!dbl::native_d3d11::IsWrappedImmediateContext(ctx)){
+        c->PSGetShaderResources(0,16,resources);c->PSGetSamplers(0,1,&sampler);
+        auto sanitize=[](ID3D11ClassInstance* const* arr,UINT& n){
+            if(n>D3D11_SHADER_MAX_INTERFACES||(n&&!arr[0]))n=0;
+        };
+        if(queryClasses){
+            c->VSGetShader(&vertex,vertexClasses,&vertexCount);c->PSGetShader(&pixel,pixelClasses,&pixelCount);c->GSGetShader(&geometry,geometryClasses,&geometryCount);
+            c->HSGetShader(&hull,hullClasses,&hullCount);c->DSGetShader(&domain,domainClasses,&domainCount);
+            sanitize(vertexClasses,vertexCount);sanitize(pixelClasses,pixelCount);sanitize(geometryClasses,geometryCount);
+            sanitize(hullClasses,hullCount);sanitize(domainClasses,domainCount);
+        }else{
+            vertexCount=pixelCount=geometryCount=hullCount=domainCount=0;
+            c->VSGetShader(&vertex,nullptr,nullptr);c->PSGetShader(&pixel,nullptr,nullptr);c->GSGetShader(&geometry,nullptr,nullptr);
+            c->HSGetShader(&hull,nullptr,nullptr);c->DSGetShader(&domain,nullptr,nullptr);
+        }
+        c->GetPredication(&predicate,&predicateValue);
+        c->IAGetInputLayout(&input);c->IAGetPrimitiveTopology(&topology);
+        c->RSGetViewports(&viewportCount,viewports);c->RSGetScissorRects(&scissorCount,scissors);
         c->OMGetBlendState(&blendState,factors,&mask);c->OMGetDepthStencilState(&depthState,&stencil);c->RSGetState(&rasterState);
+        if(hull)c->HSSetShader(nullptr,nullptr,0);
+        if(domain)c->DSSetShader(nullptr,nullptr,0);
+        if(predicate)c->SetPredication(nullptr,FALSE);
     }
     ~OpticalState(){
-        ID3D11ShaderResourceView* none[16]{};c->PSSetShaderResources(0,16,none);c->OMSetRenderTargets(8,rt,ds.Get());
+        ID3D11ShaderResourceView* none[16]{};c->PSSetShaderResources(0,16,none);om.Restore();
         c->PSSetShaderResources(0,16,resources);auto* s=sampler.Get();c->PSSetSamplers(0,1,&s);
-        c->VSSetShader(vertex.Get(),vertexClasses,vertexCount);c->PSSetShader(pixel.Get(),pixelClasses,pixelCount);c->GSSetShader(geometry.Get(),geometryClasses,geometryCount);
-        c->IASetInputLayout(input.Get());c->IASetPrimitiveTopology(topology);c->RSSetViewports(viewportCount,viewports);
+        c->VSSetShader(vertex.Get(),vertexCount?vertexClasses:nullptr,vertexCount);
+        c->PSSetShader(pixel.Get(),pixelCount?pixelClasses:nullptr,pixelCount);
+        c->GSSetShader(geometry.Get(),geometryCount?geometryClasses:nullptr,geometryCount);
+        c->HSSetShader(hull.Get(),hullCount?hullClasses:nullptr,hullCount);
+        c->DSSetShader(domain.Get(),domainCount?domainClasses:nullptr,domainCount);
+        c->SetPredication(predicate.Get(),predicateValue);
+        c->IASetInputLayout(input.Get());
+        if(topology!=D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED)c->IASetPrimitiveTopology(topology);
+        c->RSSetViewports(viewportCount,viewports);c->RSSetScissorRects(scissorCount,scissors);
         c->OMSetBlendState(blendState.Get(),factors,mask);c->OMSetDepthStencilState(depthState.Get(),stencil);c->RSSetState(rasterState.Get());
-        for(auto* r:rt)if(r)r->Release();for(auto* r:resources)if(r)r->Release();
+        for(auto* r:resources)if(r)r->Release();
         for(UINT i=0;i<vertexCount;++i)if(vertexClasses[i])vertexClasses[i]->Release();
         for(UINT i=0;i<pixelCount;++i)if(pixelClasses[i])pixelClasses[i]->Release();
         for(UINT i=0;i<geometryCount;++i)if(geometryClasses[i])geometryClasses[i]->Release();
+        for(UINT i=0;i<hullCount;++i)if(hullClasses[i])hullClasses[i]->Release();
+        for(UINT i=0;i<domainCount;++i)if(domainClasses[i])domainClasses[i]->Release();
     }
 };
 // Producer changes only OM targets/blend/depth and PS. Preserve all PS SRVs
 // because rebinding targets can implicitly unbind overlapping input resources.
 struct OpticalProducerState {
     ID3D11DeviceContext* c;
-    ID3D11RenderTargetView* rt[8]{};ComPtr<ID3D11DepthStencilView> ds;
+    OMTargetsGuard om;
     ID3D11ShaderResourceView* resources[16]{};
     ComPtr<ID3D11PixelShader> pixel;ComPtr<ID3D11BlendState> blend;
     ComPtr<ID3D11DepthStencilState> depth;FLOAT factors[4]{};UINT mask{},stencil{};
-    explicit OpticalProducerState(ID3D11DeviceContext* ctx):c(ctx){
-        c->OMGetRenderTargets(8,rt,&ds);c->PSGetShaderResources(0,16,resources);
+    explicit OpticalProducerState(ID3D11DeviceContext* ctx):c(ctx),om(ctx){
+        c->PSGetShaderResources(0,16,resources);
         c->PSGetShader(&pixel,nullptr,nullptr);c->OMGetBlendState(&blend,factors,&mask);
         c->OMGetDepthStencilState(&depth,&stencil);
     }
     ~OpticalProducerState(){
-        c->OMSetRenderTargets(8,rt,ds.Get());c->PSSetShaderResources(0,16,resources);
+        om.Restore();c->PSSetShaderResources(0,16,resources);
         c->PSSetShader(pixel.Get(),nullptr,0);c->OMSetBlendState(blend.Get(),factors,mask);
         c->OMSetDepthStencilState(depth.Get(),stencil);
-        for(auto* r:rt)if(r)r->Release();for(auto* r:resources)if(r)r->Release();
+        for(auto* r:resources)if(r)r->Release();
     }
 };
 #include "ForwardDraw.inc"
@@ -74,6 +106,15 @@ struct OpticalBuffers {
         check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&producer));
         code=LoadPrecompiledShader(L"BottleForward.cso");
         check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&forwardDraws.shader));
+        auto loadOptionalForward=[&](const wchar_t* name,ComPtr<ID3D11PixelShader>& out){
+            try{
+                auto blob=LoadPrecompiledShader(name);
+                check(device->CreatePixelShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&out));
+            }catch(const std::exception&){out=forwardDraws.shader;}
+        };
+        loadOptionalForward(L"BottleForwardCS.cso",forwardDraws.shaderCS);
+        loadOptionalForward(L"BottleForwardOpen.cso",forwardDraws.shaderOpen);
+        loadOptionalForward(L"BottleForwardVanilla.cso",forwardDraws.shaderVanilla);
         code=LoadPrecompiledShader(L"ComposeVertex.cso");
         check(device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&composeVS));
         code=LoadPrecompiledShader(L"ComposePixel.cso");
@@ -86,7 +127,7 @@ struct OpticalBuffers {
         D3D11_SAMPLER_DESC sd{};sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sd.MaxLOD=D3D11_FLOAT32_MAX;check(device->CreateSamplerState(&sd,&linear));
     }
     bool prepare(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* verifiedMain,uint64_t currentFrame,V4& info,V4& viewport,
-                 bool reverseTarget=false,bool replayNow=false,bool beforeUpscaling=false){
+                 bool reverseTarget=false,bool replayNow=false,bool beforeUpscaling=false,bool allowHdr16=false){
         // The caller verifies MAIN by resource identity. Bindings still have to
         // match that verified view when this draw enters the queue.
         if(!verifiedMain||failed||boundaryMissing!=replayNow||!producer||composed==currentFrame||
@@ -113,7 +154,7 @@ struct OpticalBuffers {
         D3D11_RENDER_TARGET_VIEW_DESC rv{};rt->GetDesc(&rv);
         D3D11_DEPTH_STENCIL_VIEW_DESC dv{};ds->GetDesc(&dv);
         const bool hdrColor=rv.Format==DXGI_FORMAT_R11G11B10_FLOAT||
-            ((reverseTarget||beforeUpscaling)&&rv.Format==DXGI_FORMAT_R16G16B16A16_FLOAT);
+            ((reverseTarget||beforeUpscaling||allowHdr16)&&rv.Format==DXGI_FORMAT_R16G16B16A16_FLOAT);
         if(!hdrColor||rv.ViewDimension!=D3D11_RTV_DIMENSION_TEXTURE2D||rv.Texture2D.MipSlice||dv.ViewDimension!=D3D11_DSV_DIMENSION_TEXTURE2D||dv.Texture2D.MipSlice)return false;
         DXGI_FORMAT depthFormat=DXGI_FORMAT_UNKNOWN;
         if(reverseTarget){
@@ -121,7 +162,7 @@ struct OpticalBuffers {
         }else{
             if(dv.Format==DXGI_FORMAT_D24_UNORM_S8_UINT)depthFormat=DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
             if(dv.Format==DXGI_FORMAT_D32_FLOAT)depthFormat=DXGI_FORMAT_R32_FLOAT;
-            if(beforeUpscaling&&dv.Format==DXGI_FORMAT_D32_FLOAT_S8X24_UINT)depthFormat=DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+            if(dv.Format==DXGI_FORMAT_D32_FLOAT_S8X24_UINT)depthFormat=DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
         }
         if(depthFormat==DXGI_FORMAT_UNKNOWN)return false;
         ComPtr<ID3D11Resource> cr,dr;rt->GetResource(&cr);ds->GetResource(&dr);
@@ -157,19 +198,30 @@ struct OpticalBuffers {
         ctx->OMSetBlendState(opaque.Get(),nullptr,~0u);ctx->OMSetDepthStencilState(nearest.Get(),0);
         {dblui::GPUCost timing(ctx,dblui::GPUStage::Draw);dblui::LabelDraw(timing.token,name,instance);draw(ctx,count,start,base);}++draws;
     }
-    void replayPreparedForward(ID3D11DepthStencilView* sceneDepth=nullptr){
+    void replayPreparedForward(ID3D11DepthStencilView* sceneDepth=nullptr,bool allowPartialCopy=true){
         // Each batch snapshots MAIN again. Particles can change it between batches.
         forwardDraws.snapshot.blur.invalidate();
         auto* depthState=preparedReverse?reverseNearest.Get():nearest.Get();
         forwardDraws.draw(context.Get(),oldDraw,preparedRT.Get(),sceneDepth?sceneDepth:preparedDS.Get(),nearestDS.Get(),opaque.Get(),
-                         depthState,producerViewport,preparedReverse,preparedScaled);
+                         depthState,producerViewport,preparedReverse,preparedScaled,allowPartialCopy);
         forwardDraws.clear();
         draws=0;
     }
-    void replayBeforeSoftParticles(ID3D11DeviceContext* ctx,uint64_t currentFrame){
+    void replayBeforeSoftParticles(ID3D11DeviceContext* ctx,uint64_t currentFrame,bool allowEarlyReplay=true,bool allowPartialCopy=true){
         if(!draws||prepared!=currentFrame||composed==currentFrame||
            failed||boundaryMissing||particleReplayFailed||!forwardDraws.enabled||!forwardDraws.device)return;
         if(ctx!=context.Get()){particleRejection="draw context";return;}
+        if(!allowEarlyReplay){
+            particleRejection="compatibility mode";
+            return;
+        }
+        // Third-party D3D11 context wrappers (e.g. ENB) track active render passes
+        // across DrawIndexed. Replaying into nearestDS mid-transparent-pass disturbs
+        // wrapper pass state; resolve cleanly at the post-processing boundary instead.
+        if(dbl::native_d3d11::IsWrappedImmediateContext(ctx)){
+            particleRejection="wrapped context";
+            return;
+        }
         auto* renderer=RE::BSGraphics::Renderer::GetRendererData();
         if(!renderer||renderer->renderTargets[RE::RENDER_TARGET::kMAIN].texture!=sourceColor.Get()){
             particleRejection="MAIN resource";
@@ -187,7 +239,7 @@ struct OpticalBuffers {
             dblui::CPUCost compositionCPU(dblui::CPUStage::Compose);
             const auto count=draws;
             // Consume this batch only. Later bottle draws can still use the normal post-processing hook.
-            replayPreparedForward(pass.depth.Get());
+            replayPreparedForward(pass.depth.Get(),allowPartialCopy);
             ++particleBatches;
             particleDraws+=count;
             if(pass.usedRequestedDepthComparison)++particleRequestedDepthBatches;
@@ -202,7 +254,7 @@ struct OpticalBuffers {
             SKSE::log::warn("[DBL-smoke] Early replay failed; retaining post-processing replay: {}",e.what());
         }
     }
-    bool compose(uint64_t currentFrame,ID3D11Resource* verifiedScene,bool beforeUpscaling){
+    bool compose(uint64_t currentFrame,ID3D11Resource* verifiedScene,bool beforeUpscaling,bool allowPartialCopy=true){
         if(prepared!=currentFrame||!draws||composed==currentFrame||!context)return false;
         // After an upscaler runs, MAIN can have the same texture identity but
         // hold display-resolution pixels and depth. Do not replay scaled draws there.
@@ -217,7 +269,7 @@ struct OpticalBuffers {
         // OM state. An explicitly different scene must never authorize replay.
         if(verifiedScene ? verifiedScene!=sourceColor.Get() : resource.Get()!=sourceColor.Get())return false;
         if(forwardDraws.enabled){
-            replayPreparedForward();
+            replayPreparedForward(nullptr,allowPartialCopy);
             composed=currentFrame;return true;
         }
         const auto area=ViewportArea(producerViewport);
@@ -237,6 +289,7 @@ struct OpticalBuffers {
         {dblui::GPUCost timing(ctx,dblui::GPUStage::Compose);ctx->CopyResource(sourceColor.Get(),output.texture.Get());}composed=currentFrame;return true;
     }
     bool finishFrame(uint64_t currentFrame){
+        if(prepared==currentFrame&&!draws){forwardDraws.clear();return false;}
         if(prepared!=currentFrame||!draws||composed==currentFrame)return false;
         // No matching boundary means queued draws were never displayed. Do not
         // keep accepting and discarding every subsequent frame (Test96).
@@ -248,4 +301,19 @@ struct OpticalBuffers {
         boundaryMissing=false;composed=currentFrame;return true;
     }
     void reset(){prepared=composed=~0ull;draws=0;forwardDraws.clear();}
+    void releaseExternal(){
+        reset();
+        sourceColor.Reset();sourceDepth.Reset();preparedRT.Reset();preparedDS.Reset();
+        background.Reset();finalDepth.Reset();
+        blur.releaseExternal();
+        forwardDraws.snapshot.releaseExternal();
+    }
+    void releaseTargets(){
+        releaseExternal();
+        light={};transmission={};distortion={};output={};
+        privateDepth.Reset();nearestDS.Reset();
+        blur.release();
+        forwardDraws.snapshot.resetAll();
+        width=height=0;format=DXGI_FORMAT_UNKNOWN;
+    }
 } opticalBuffers;

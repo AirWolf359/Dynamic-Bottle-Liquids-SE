@@ -2,6 +2,9 @@ function(dbl_test name)
     add_executable(${name} "${name}.cpp")
     target_include_directories(${name} PRIVATE "${PROJECT_SOURCE_DIR}")
     target_compile_definitions(${name} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    if(MSVC)
+        target_compile_options(${name} PRIVATE /permissive- /utf-8)
+    endif()
     add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
@@ -14,12 +17,32 @@ target_link_libraries(LightReachTests PRIVATE d3d11)
 dbl_test(ProfileLoadingTests)
 target_link_libraries(ProfileLoadingTests PRIVATE nlohmann_json::nlohmann_json)
 
+add_executable(SimulationTests SimulationTests.cpp "${PROJECT_SOURCE_DIR}/core/Simulation.cpp")
+target_include_directories(SimulationTests PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core")
+target_compile_definitions(SimulationTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(SimulationTests PRIVATE nlohmann_json::nlohmann_json)
+add_test(NAME SimulationTests COMMAND SimulationTests)
+
+add_executable(ShaderCompatibilityTests ShaderCompatibilityTests.cpp "${PROJECT_SOURCE_DIR}/ShaderCompatibility.cpp")
+target_include_directories(ShaderCompatibilityTests PRIVATE "${PROJECT_SOURCE_DIR}")
+target_compile_definitions(ShaderCompatibilityTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(ShaderCompatibilityTests PRIVATE d3d11 d3dcompiler)
+add_test(NAME ShaderCompatibilityTests COMMAND ShaderCompatibilityTests)
+
+add_executable(ReplayLightBuffersTests ReplayLightBuffersTests.cpp "${PROJECT_SOURCE_DIR}/ReplayLightBuffers.cpp")
+target_include_directories(ReplayLightBuffersTests PRIVATE "${PROJECT_SOURCE_DIR}")
+target_compile_definitions(ReplayLightBuffersTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(ReplayLightBuffersTests PRIVATE d3d11 minhook::minhook)
+add_test(NAME ReplayLightBuffersTests COMMAND ReplayLightBuffersTests)
+
 dbl_test(NativeGlassBindingTests)
 target_link_libraries(NativeGlassBindingTests PRIVATE d3d11 d3dcompiler)
 dbl_test(BottleProjectionTests)
 target_link_libraries(BottleProjectionTests PRIVATE d3d11)
 dbl_test(OpticalComposeTests)
 target_link_libraries(OpticalComposeTests PRIVATE d3d11 d3dcompiler)
+dbl_test(CompatibilityPolicyTests)
+target_link_libraries(CompatibilityPolicyTests PRIVATE d3d11)
 
 dbl_test(PointShadowAtlasTests)
 target_link_libraries(PointShadowAtlasTests PRIVATE d3d11)
@@ -31,6 +54,8 @@ target_compile_definitions(VROpenReceiverTests PRIVATE DBL_SOURCE_DIR="${PROJECT
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME OpenShadersOverlayTests
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/OpenShadersOverlayTests.py")
+add_test(NAME VRPortInvariantsTests
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/VRPortInvariantsTests.py")
 set(shader_output "${PROJECT_BINARY_DIR}/shaders")
 add_test(NAME CompileProductionShaders
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/compile_shaders.py" --output "${shader_output}")
