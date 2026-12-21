@@ -298,7 +298,7 @@ struct BottleProjection {
     void Prepare(ID3D11DeviceContext* ctx,const RE::BSGraphics::RendererData* renderer,
                  const RE::BSGeometry* body,uint64_t frame,Constants data,const NativeConstantSlice* reflection,
                  bool nativeShadowed,bool useReceiver,bool multiple,SceneSnapshot* freshCapture,bool mayHaveLight,
-                 const NativeConstantSlice* replacementLights=nullptr){
+                 const NativeConstantSlice* replacementLights=nullptr,bool ignoreMask=false){
         attemptedFrame=frame;
         if(!mayHaveLight){
             waiting="No eligible point light for caustics";
@@ -349,8 +349,11 @@ struct BottleProjection {
         }
         waiting="Waiting for the fireplace light and its receiver mask";
         if(useReceiver&&(!ReceiverReaches(body,frame)||!receiverShadow))return;
-        data.lighting.y=receiverShadow?1.f:0.f;
-        data.lighting.z=(nativeShadowed||useReceiver)&&receiverShadow?0.f:1.f;
+        // ignoreMask: the light was already chosen, and the engine mask holds
+        // no shadow for it (Open Shaders in VR).
+        const bool readMask=receiverShadow&&!ignoreMask;
+        data.lighting.y=readMask?1.f:0.f;
+        data.lighting.z=(nativeShadowed||useReceiver)&&readMask?0.f:1.f;
         data.lighting.w=useReceiver?1.f:0.f;
 
         ComPtr<ID3D11Device> device;
@@ -432,6 +435,8 @@ struct BottleProjection {
     // channel; the result comes back a few frames later.
     static constexpr UINT probeSlots=8,probeRing=4;
     using ReachTable=LightReachTable<RE::BSGeometry,RE::BSLight>;
+    // False with Open Shaders, whose point-light shadows are not in the mask.
+    bool EngineMaskHasPointShadows() const { return maskReach; }
     std::optional<float> LightReach(const RE::BSGeometry* body,const RE::BSLight* light,uint64_t frame) const {
         return reach.Reach(body,light,frame);
     }

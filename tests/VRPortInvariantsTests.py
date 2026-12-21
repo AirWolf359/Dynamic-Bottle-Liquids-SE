@@ -94,6 +94,18 @@ class ReceiverLight(unittest.TestCase):
         self.assertIn("GetLightRuntimeData().radius.x", vr)
         self.assertNotRegex(vr, r"point\.(x|y|z|radius)\b")
 
+    def test_open_shaders_caustic_ignores_the_engine_mask(self):
+        """Its channels hold 1, 0, 0, 0 there, so a caustic showed or vanished
+        with the slot its light happened to get."""
+        lights = body(read("Plugin.cpp"), "std::optional<NativeConstantSlice> LightLimitFixCausticLights(")
+        choice = lights[lights.index("if(!bottleProjection.EngineMaskHasPointShadows())"):]
+        self.assertLess(choice.index("PickAtlasCausticLight("), choice.index("LocalLightConstants("))
+        self.assertIn("channel=-1", choice)
+        self.assertIn("preferredReceiver.chosen", choice)
+        prepare = body(read("BottleProjection.inc"), "void Prepare(ID3D11DeviceContext* ctx")
+        self.assertIn("readMask=receiverShadow&&!ignoreMask", prepare)
+        self.assertIn("lighting.y=readMask?1.f:0.f", prepare)
+
 
 class StereoShaders(unittest.TestCase):
     def test_lights_are_read_for_the_current_eye(self):
