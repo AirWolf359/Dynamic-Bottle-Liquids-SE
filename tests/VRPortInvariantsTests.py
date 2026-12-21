@@ -83,6 +83,18 @@ class EngineOffsets(unittest.TestCase):
         self.assertIn("const bool cameraOutsideShell=!vrStereo&&", read("Plugin.cpp"))
 
 
+class ReceiverLight(unittest.TestCase):
+    def test_receiver_light_is_read_when_the_mask_is_built(self):
+        """The mask shader matches the light's radius within a quarter unit. A
+        flickering light's radius changes after the frame's snapshot, and the
+        glass shadow then blinks off."""
+        code = body(read("Plugin.cpp"), "ProjectionReceiverCandidates FindProjectionReceiverCandidates(")
+        vr = code[code.index("#ifdef DBL_SKYRIM_VR"):code.index("#else")]
+        self.assertIn("->world.translate", vr)
+        self.assertIn("GetLightRuntimeData().radius.x", vr)
+        self.assertNotRegex(vr, r"point\.(x|y|z|radius)\b")
+
+
 class StereoShaders(unittest.TestCase):
     def test_lights_are_read_for_the_current_eye(self):
         lines = [line for line in read("Bottle.hlsl").splitlines() if re.search(r"\bLightPositions\[(?!7\])", line)]

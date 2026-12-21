@@ -1475,9 +1475,21 @@ uint64_t shadowedFrame=~0ull;
 
 ProjectionReceiverCandidates FindProjectionReceiverCandidates(const LivePointLightEntry& point){
     ProjectionReceiverCandidates result;
+#ifdef DBL_SKYRIM_VR
+    // The mask shader finds this light in Light Limit Fix's list by position
+    // (within half a unit) and radius (within a quarter). A flickering light's
+    // radius changes after the frame's light snapshot is taken, so read the
+    // light again now. The snapshot has confirmed that the scene holds it.
+    const auto* live=static_cast<const RE::BSLight*>(point.light)->light.get();
+    if(!live)return result;
+    const float radius=live->GetLightRuntimeData().radius.x;
+    const RE::NiPoint3 origin=live->world.translate;
+#else
     const float radius=point.radius;
+    const RE::NiPoint3 origin{point.x,point.y,point.z};
+#endif
     if(!(radius>0.f))return result;
-    result.origin={point.x,point.y,point.z};
+    result.origin=origin;
     result.radiusSquared=radius*radius;
 #ifdef DBL_SKYRIM_VR
     // Only six glass shadows fit in a frame. Filling them with the drawn
