@@ -6,22 +6,42 @@ Dynamic Bottle Liquids SE animates liquid in supported Skyrim Special Edition bo
 
 ## Installation
 
-Version **1.2.1** uses one Steam DLL with the matching SKSE and Address Library for your game version.
+Version **1.3.1** uses one DLL across Steam and GOG with the matching SKSE and Address Library for your game version.
 
-| Steam Skyrim SE | SKSE |
-| --- | --- |
-| 1.5.97 | 2.0.20 |
-| 1.6.640 | 2.2.3 |
-| 1.6.1170 | 2.2.6 |
-| 1.7.104 | 2.3.1 |
+| Skyrim SE / AE | Store | SKSE |
+| --- | --- | --- |
+| 1.5.97 | Steam | 2.0.20 |
+| 1.6.640 | Steam | 2.2.3 |
+| 1.6.659 | GOG | 2.2.3 (GOG) |
+| 1.6.1170 | Steam | 2.2.6 |
+| 1.6.1179 | GOG | 2.2.6 (GOG) |
+| 1.7.104 | Steam | 2.3.1 |
 
 Install the core and replace older DBL cores and shader overrides in your mod manager. The plugin is `SKSE/Plugins/DynamicBottleLiquidsSE.dll`. Move custom JSON layers from the old core’s `profiles.d` folder to `SKSE/Plugins/DynamicBottleLiquidsSE/profiles.d/`.
 
-Install the compatibility patches after the core and the bottle replacers they target. The 1.2 compatibility installer works with 1.2.1. The core contains Assorted Mesh Fixes-based vanilla bottles. Leave **General Potion Replacers** on **Skip** for vanilla, or select **RUSTIC ANIMATED POTIONS and POISONS** when using that replacer.
+Install the compatibility patches after the core and the bottle replacers they target. The 1.3.0 (and 1.2) compatibility installer works with 1.3.1. The core contains Assorted Mesh Fixes-based vanilla bottles. Leave **General Potion Replacers** on **Skip** for vanilla, or select **RUSTIC ANIMATED POTIONS and POISONS** when using that replacer.
 
 For Unified Potions PBR, XMead PBR Clear, or Destrier Wine PBR, rerun PG Patcher after installing the DBL patch. Give the DBL meshes priority among PG Patcher’s inputs, then let the generated output overwrite the DBL patch.
 
 With Light Placer and a matching rules pack, select **Emission** for ElSopa or Medieval Potions and **Original glow only** for Skyking. RUSTIC and ElSopa Animated retain their original animated glow. Light placement follows the installed rules and winning models.
+
+## Changes in 1.3.1
+
+- Fixes a shadow-pass CTD in `d3d11.dll` during `BSUtilityShader` / directional shadow rendering by pre-filtering shadow and receiver passes on CPU before touching `ID3D11DeviceContext` and guarding draw hooks to the D3D11 render thread.
+- Detects leftover legacy `SkyrimBottlePrototype.dll` installations at `kDataLoaded`, skips conflicting hook installation, logs an explicit conflict error, and shows a one-time in-game warning.
+- Adds `CompatibilityMode = auto | safe | full` (in `Data/SKSE/Plugins/DBLPerformance.ini` under `[Compatibility]`) so wrapped D3D11 immediate contexts (such as ENB's `d3d11.dll`) stay strictly on D3D11.0 `ID3D11DeviceContext` via a single `QueryExtendedContext` / `ExtendedContext` path (preventing constant-buffer state-cache desync that caused missing liquid on nearby Skyking bottles, missing bottle shadows, and ENB lighting/overlay desyncs) and automatically disable wrapper-sensitive low-level paths (`MAP_WRITE_NO_OVERWRITE` constant-buffer arena, OM UAV queries, partial backbuffer copies, early soft-particle replay, front-face culling, and shader class-instance queries) while keeping bottle shadows and caustics enabled by default (`Mode = safe` also disables foreign-pass shadow/projection injection for preset troubleshooting).
+- Restores `BuildReceiverMask` shadow-receiver pre-filter eligibility for non-TMD bottles when point-light receiver candidates exist, isolates native-glass liquid tracking per pass domain (so auxiliary/reflection passes cannot suppress `kMAIN` world liquid draws on Skyking and other native-glass bottle patches), explicitly binds a depth-disabled state for bottle projection quads, removes unguarded compute-shader class-instance queries in `SharedBlur` and `ForwardCapture` (including a missing null check on release), gates live and replayed Community Shaders clustered lighting on a valid `ID3D11DeviceContext1`, and logs a single startup `[DBL-env]` diagnostic line.
+- Adds an optional active world-bottle cap (`[Performance] MaxActiveBottles`, default `0` = unlimited, configurable in INI or SKSE Menu Framework's Performance page) for dense multi-bottle scenes.
+
+## Changes in 1.3.0
+
+- Adds GOG Skyrim Anniversary Edition support (`1.6.659` and `1.6.1179`) alongside Steam `1.5.97`, `1.6.640`, `1.6.1170`, and `1.7.104` in a single DLL.
+- Includes bottle surface normal maps in 3D liquid-lens refraction, outer-glass refraction, and native-glass shell transmission, with a **Surface normal refraction** control in **Visual tuning**.
+- Fixes a render-thread crash when non-bottle Community Shaders TruePBR or custom materials pass through the draw hook, and validates live D3D11 vertex/index buffers on every hooked draw so stale pass tags cannot affect subsequent `BSEffectShader`, particle, or overlay draws.
+- Guards early soft-particle bottle replay against third-party Windows D3D11 context wrappers (such as ENB’s `d3d11.dll`) so wrapped contexts resolve cleanly at the post-processing boundary.
+- Unifies deferred and Reverse-Z main-target retention across all forward-rendered bottle profiles (including Vanilla AMF, Medieval Spirits, and Vergi’s bottle patches).
+- Improves multi-bottle GPU performance with specialized forward and direct-liquid shader permutations, screen-bounded refraction blur downsampling, batched constant-buffer replay, load-time circular/elliptical cavity polygon collapse, engine-matched front-face culling, and distant liquid texture LOD convergence, while adapting automatically to shifted Community Shaders and Open Shaders constant-buffer layouts.
+- Hardens Direct3D 11 pipeline state restoration (including scissor rects, OM/SRV restore ordering, and CS UAV counter preservation), `profiles.d` layer error isolation, and long-session wave phase stability.
 
 ## Changes in 1.2.1
 
@@ -83,8 +103,9 @@ You need Skyrim VR 1.4.15, SKSEVR and the VR Address Library for SKSE Plugins.
    - `SKSE/Plugins/DynamicBottleLiquidsSE/BottleProjectionPSVR.cso`
    - `SKSE/Plugins/DynamicBottleLiquidsSE/BottleShadowMaskVSVR.cso`
    - `SKSE/Plugins/DynamicBottleLiquidsSE/BottleShadowMaskPSVR.cso`
+   - `SKSE/Plugins/DynamicBottleLiquidsSE/BottleLightProbeCSVR.cso`
 
-If you are updating from VR 1.1.0.x, remove the old `SKSE/Plugins/SkyrimBottlePrototype.dll`. The VR build no longer reads the old `SkyrimBottlePrototype` folder. Compatibility patches must also be the versions made for DBL 1.2, which install their profiles under `SKSE/Plugins/DynamicBottleLiquidsSE/profiles.d`.
+If you are updating from VR 1.1.0.x, remove the old `SKSE/Plugins/SkyrimBottlePrototype.dll`. The VR build no longer reads the old `SkyrimBottlePrototype` folder. Compatibility patches must be the versions made for DBL 1.2 or later (1.3 is current), which install their profiles under `SKSE/Plugins/DynamicBottleLiquidsSE/profiles.d`.
 
 The VR DLL loads only in Skyrim VR, and the Nexus SE/AE DLL doesn't load in VR. The log is written to `Documents/My Games/Skyrim VR/SKSE/Dynamic Bottle Liquids SE.log`.
 
@@ -98,8 +119,10 @@ The VR DLL loads only in Skyrim VR, and the Nexus SE/AE DLL doesn't load in VR. 
 - See-through bottles cast tinted shadows from shadow-casting point lights, in each eye. With Light Limit Fix, DBL reads Community Shaders Expanded's VR light list, which keeps a position per eye (upstream reads only Community Shaders 1.9.1's list). With Open Shaders, see-through shadows need the optional receiver overlay described in [Open Shaders point-light receivers](#open-shaders-point-light-receivers), generated from the active Open Shaders `Lighting.hlsl` as in SE and AE. Open Shaders 2.26 uses the same `Lighting.hlsl` for SE and VR. In VR the overlay uses registers t100 and t101, because Open Shaders 2.26 uses t115 and t116 for Physical Sky and View Medium. DBL softens the shadow's edges to match Open Shaders' tiled point-light shadow maps. Caustics don't need the overlay.
 - Under ENB, see-through bottles cast no tinted shadow, because ENB shows it as a misplaced copy of the glass in each eye. Caustics and the shadows of opaque bottles still work. To turn the tinted shadow back on, create an empty file named `VRGlassShadowsWithENB.enable` in `SKSE/Plugins/DynamicBottleLiquidsSE`.
 - The compact performance overlay only shows while the SKSE menu is open. In SE and AE it stays on screen.
-- DBL 1.2's integration with Community Shaders, Open Shaders and Bottled Shaders is off in VR. This covers the startup checks of the framework's light layout, room lighting and linear-lighting glass opacity on the glass. The Open Shaders receiver overlay is the exception; DBL checks the installed shader before using it. Upstream works these out from the frameworks' flat-screen shaders, which don't match their VR data.
-- Inventory previews draw bottles the same way as in the world. DBL 1.2's inventory preview liquid and its refraction capture are off in VR.
+- DBL's integration with Community Shaders, Open Shaders and Bottled Shaders is off in VR. This covers the startup checks of the framework's light layout, room lighting and linear-lighting glass opacity on the glass. The Open Shaders receiver overlay is the exception; DBL checks the installed shader before using it. Upstream works these out from the frameworks' flat-screen shaders, which don't match their VR data.
+- Inventory previews draw bottles the same way as in the world. DBL's separate inventory preview liquid and its refraction capture are off in VR.
+- Some of DBL 1.3's performance work is off in VR: the specialized liquid shaders, the shared constant-buffer arena and front-face culling. The arena doesn't work under ENB in VR, and the culling is decided from a single camera position. The bubble and liquid detail limit for screens taller than 1080 lines is also off, because VR's detail level was set in the headset.
+- `MaxActiveBottles` and `CompatibilityMode` work as in SE and AE.
 
 How the liquid looks depends on the bottle replacer's compatibility patch, as it does in SE and AE. For example, the Skyking Potent Potables patch deliberately draws opaque, textured liquid.
 

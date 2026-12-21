@@ -29,12 +29,11 @@ struct BottleProjection {
                               RE::NiPoint3 origin,float radiusSquared,RE::NiPoint3 anchor){
         if(HasReceiverLight(frame))return;
         ComPtr<ID3D11Device> device;
-        ComPtr<ID3D11DeviceContext1> ranged;
         ctx->GetDevice(&device);
-        ctx->QueryInterface(IID_PPV_ARGS(&ranged));
+        auto* ranged=ExtendedContext(ctx);
         NativeConstantSlice geometry,lighting;
-        geometry.Read(ctx,ranged.Get(),true,2);
-        lighting.Read(ctx,ranged.Get(),false,2);
+        geometry.Read(ctx,ranged,true,2);
+        lighting.Read(ctx,ranged,false,2);
         if(geometry.Contains(worldRegisters)&&lighting.Contains(lightRegisters)&&
            receiverWorld.Copy(ctx,device.Get(),geometry)&&receiverLights.Copy(ctx,device.Get(),lighting)){
             receiverFrame=frame;
@@ -67,6 +66,14 @@ struct BottleProjection {
         receiverCasterLightFrame=~0ull;
         tiles={};atlasSizes={};tileBuilds=tileHits=0;
         submittedFrame=snapshotFrame=receiverFrame=maskFrame=~0ull;
+    }
+    void ReleaseExternal(){
+        Reset();
+        snapshot.Reset();snapshotView.Reset();
+        currentDepthTexture.Reset();currentDepth.Reset();
+        shadow.Reset();receiverDepth.Reset();maskSource.Reset();
+        privateMask={};openMask=false;
+        world={};camera={};lights={};donorLights={};localDonor={};receiverLights={};receiverWorld={};
     }
 
     void Initialize(ID3D11Device* device,const std::filesystem::path& directory){
@@ -126,6 +133,10 @@ struct BottleProjection {
         rasterDesc.CullMode=D3D11_CULL_NONE;
         rasterDesc.DepthClipEnable=TRUE;
         check(device->CreateRasterizerState(&rasterDesc,&raster));
+        D3D11_DEPTH_STENCIL_DESC depthDesc{};
+        depthDesc.DepthEnable=FALSE;
+        depthDesc.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
+        check(device->CreateDepthStencilState(&depthDesc,&noDepth));
     }
 
     struct Caster {
@@ -217,11 +228,10 @@ struct BottleProjection {
         const auto viewport=WorldViewport(ctx,depthDesc);
         if(!viewport)return;
         ComPtr<ID3D11Device> device;
-        ComPtr<ID3D11DeviceContext1> ranged;
         ctx->GetDevice(&device);
-        ctx->QueryInterface(IID_PPV_ARGS(&ranged));
+        auto* ranged=ExtendedContext(ctx);
         NativeConstantSlice frameConstants;
-        frameConstants.Read(ctx,ranged.Get(),true,12);
+        frameConstants.Read(ctx,ranged,true,12);
         if(!frameConstants.Contains(frameRegisters)||!SelectDepthView(device.Get(),depth.Get(),depthDesc))return;
         if(maskSource!=source){
             maskDesc.Format=maskView.Format;
@@ -345,12 +355,11 @@ struct BottleProjection {
 
         ComPtr<ID3D11Device> device;
         ctx->GetDevice(&device);
-        ComPtr<ID3D11DeviceContext1> ranged;
-        ctx->QueryInterface(IID_PPV_ARGS(&ranged));
+        auto* ranged=ExtendedContext(ctx);
         NativeConstantSlice nativeWorld,nativeFrame,nativeLights;
-        nativeWorld.Read(ctx,ranged.Get(),true,2);
-        nativeFrame.Read(ctx,ranged.Get(),true,12);
-        nativeLights.Read(ctx,ranged.Get(),false,2);
+        nativeWorld.Read(ctx,ranged,true,2);
+        nativeFrame.Read(ctx,ranged,true,12);
+        nativeLights.Read(ctx,ranged,false,2);
         if(replacementLights)nativeLights=*replacementLights;
         waiting="Waiting for native camera and light constants";
         if(!nativeWorld.Contains(worldRegisters)||!nativeFrame.Contains(frameRegisters)||
@@ -451,11 +460,11 @@ struct BottleProjection {
         if(maskDesc.Width!=depthDesc.Width||maskDesc.Height!=depthDesc.Height)return;
         const auto viewport=WorldViewport(ctx,depthDesc);
         if(!viewport)return;
-        ComPtr<ID3D11DeviceContext1> ranged;
-        if(FAILED(ctx->QueryInterface(IID_PPV_ARGS(&ranged))))return;
+        auto* ranged=ExtendedContext(ctx);
+        if(!ranged)return;
         NativeConstantSlice bodyWorld,camera;
-        bodyWorld.Read(ctx,ranged.Get(),true,2);
-        camera.Read(ctx,ranged.Get(),true,12);
+        bodyWorld.Read(ctx,ranged,true,2);
+        camera.Read(ctx,ranged,true,12);
         if(!bodyWorld.Contains(worldRegisters)||!camera.Contains(frameRegisters))return;
 
         const UINT slot=probeCount;
@@ -645,17 +654,36 @@ private:
     // the projection in their original order even with a different HDR path.
     void Submit(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target,bool writingMask,const RE::BSGeometry* owner,uint64_t frame){
         OpticalState saved(ctx);
-        ComPtr<ID3D11DeviceContext1> ranged;
-        ctx->QueryInterface(IID_PPV_ARGS(&ranged));
+        auto* ranged=ExtendedContext(ctx);
 #ifdef DBL_SKYRIM_VR
         // Slot 13 carries the eye of the VR caustic draw.
         const UINT vertexSlots[]={0,2,7,8,9,10,12,13}, pixelSlots[]={2,9,10,11,13};
 #else
         const UINT vertexSlots[]={0,2,7,8,9,10,12}, pixelSlots[]={2,9,10,11};
 #endif
-        NativeConstantSlice oldVS[std::size(vertexSlots)],oldPS[std::size(pixelSlots)];
-        for(size_t i=0;i<std::size(vertexSlots);++i)oldVS[i].Read(ctx,ranged.Get(),true,vertexSlots[i]);
-        for(size_t i=0;i<std::size(pixelSlots);++i)oldPS[i].Read(ctx,ranged.Get(),false,pixelSlots[i]);
+        struct ProjectionBindingsGuard {
+            ID3D11DeviceContext* ctx;
+            ID3D11DeviceContext1* ranged;
+            const UINT* vSlots;size_t vCount;
+            const UINT* pSlots;size_t pCount;
+            NativeConstantSlice oldVS[std::extent_v<decltype(vertexSlots)>],oldPS[std::extent_v<decltype(pixelSlots)>];
+            ComPtr<ID3D11ShaderResourceView> previousCluster;
+            NativeConstantSlice previousStrict;
+            bool maskBound=false;
+            ProjectionBindingsGuard(ID3D11DeviceContext* c,ID3D11DeviceContext1* r,const UINT* vs,size_t vc,const UINT* ps,size_t pc)
+                :ctx(c),ranged(r),vSlots(vs),vCount(vc),pSlots(ps),pCount(pc){
+                for(size_t i=0;i<vCount;++i)oldVS[i].Read(ctx,ranged,true,vSlots[i]);
+                for(size_t i=0;i<pCount;++i)oldPS[i].Read(ctx,ranged,false,pSlots[i]);
+            }
+            ~ProjectionBindingsGuard(){
+                if(maskBound){
+                    auto* old=previousCluster.Get();ctx->VSSetShaderResources(35,1,&old);
+                    previousStrict.Bind(ctx,ranged,true,3);
+                }
+                for(size_t i=0;i<vCount;++i)oldVS[i].Bind(ctx,ranged,true,vSlots[i]);
+                for(size_t i=0;i<pCount;++i)oldPS[i].Bind(ctx,ranged,false,pSlots[i]);
+            }
+        } bindingsGuard(ctx,ranged,vertexSlots,std::size(vertexSlots),pixelSlots,std::size(pixelSlots));
         ctx->IASetInputLayout(nullptr);
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         ctx->GSSetShader(nullptr,nullptr,0);
@@ -674,6 +702,7 @@ private:
         ctx->PSSetShaderResources(4,1,&focusInput);
         if(tile){auto* filter=tileSampler.Get();ctx->PSSetSamplers(0,1,&filter);}
         ctx->OMSetRenderTargets(1,&target,nullptr);
+        if(noDepth)ctx->OMSetDepthStencilState(noDepth.Get(),0);
         ctx->OMSetBlendState(writingMask?maskMultiply.Get():modulate.Get(),nullptr,~0u);
         const D3D11_VIEWPORT viewport{0,0,values.screen.x,values.screen.y,values.screen.z,values.screen.w};
         ctx->RSSetViewports(1,&viewport);
@@ -683,23 +712,22 @@ private:
         ctx->UpdateSubresource(block,0,nullptr,&values,0,0);
         ctx->VSSetConstantBuffers(10,1,&block);
         ctx->PSSetConstantBuffers(10,1,&block);
-        lights.Bind(ctx,ranged.Get(),true,0);
-        world.Bind(ctx,ranged.Get(),true,2);
-        world.Bind(ctx,ranged.Get(),false,2);
-        donorLights.Bind(ctx,ranged.Get(),true,7);
-        localDonor.Bind(ctx,ranged.Get(),true,8);
-        camera.Bind(ctx,ranged.Get(),true,12);
+        lights.Bind(ctx,ranged,true,0);
+        world.Bind(ctx,ranged,true,2);
+        world.Bind(ctx,ranged,false,2);
+        donorLights.Bind(ctx,ranged,true,7);
+        localDonor.Bind(ctx,ranged,true,8);
+        camera.Bind(ctx,ranged,true,12);
 
-        ComPtr<ID3D11ShaderResourceView> previousCluster;
-        NativeConstantSlice previousStrict;
         if(writingMask){
             ComPtr<ID3D11ShaderResourceView> cluster;
             ctx->PSGetShaderResources(35,1,&cluster);
-            ctx->VSGetShaderResources(35,1,&previousCluster);
+            ctx->VSGetShaderResources(35,1,&bindingsGuard.previousCluster);
             auto* clusterView=cluster.Get();ctx->VSSetShaderResources(35,1,&clusterView);
-            previousStrict.Read(ctx,ranged.Get(),true,3);
-            NativeConstantSlice strict;strict.Read(ctx,ranged.Get(),false,3);
-            strict.Bind(ctx,ranged.Get(),true,3);
+            bindingsGuard.previousStrict.Read(ctx,ranged,true,3);
+            bindingsGuard.maskBound=true;
+            NativeConstantSlice strict;strict.Read(ctx,ranged,false,3);
+            strict.Bind(ctx,ranged,true,3);
             auto* relative=relativeCaster.Get();
             ctx->VSSetConstantBuffers(9,1,&relative);
             ctx->PSSetConstantBuffers(9,1,&relative);
@@ -745,12 +773,6 @@ private:
 #ifdef DBL_SKYRIM_VR
         if(!writingMask){auto* old=oldVertexMask.Get();ctx->VSSetShaderResources(2,1,&old);}
 #endif
-        if(writingMask){
-            auto* old=previousCluster.Get();ctx->VSSetShaderResources(35,1,&old);
-            previousStrict.Bind(ctx,ranged.Get(),true,3);
-        }
-        for(size_t i=0;i<std::size(vertexSlots);++i)oldVS[i].Bind(ctx,ranged.Get(),true,vertexSlots[i]);
-        for(size_t i=0;i<std::size(pixelSlots);++i)oldPS[i].Bind(ctx,ranged.Get(),false,pixelSlots[i]);
     }
 
     NativeConstantSlice world,camera,lights,donorLights,localDonor,receiverLights,receiverWorld;
@@ -760,6 +782,7 @@ private:
     ComPtr<ID3D11VertexShader> vertex,maskVertex;
     ComPtr<ID3D11PixelShader> pixel,maskPixel;
     ComPtr<ID3D11BlendState> modulate,maskMultiply;
+    ComPtr<ID3D11DepthStencilState> noDepth;
     ComPtr<ID3D11RasterizerState> raster;
     ComPtr<ID3D11Texture2D> snapshot,currentDepthTexture,maskSource;
     ComPtr<ID3D11ShaderResourceView> snapshotView,currentDepth,shadow,receiverDepth;

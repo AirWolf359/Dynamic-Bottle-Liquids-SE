@@ -1,7 +1,7 @@
 /* SKSE Menu Framework 3 optional C exports. All callbacks run on its render
    thread. Only register after verifying the complete interface. */
 void LabelDraw(int token,const char* name,uintptr_t instance){
-    if(token<0||!full||!name)return;
+    if(token<0||!full.load(std::memory_order_relaxed)||!name)return;
     slots[token].label=name;slots[token].instance=instance;
 }
 namespace {
@@ -19,7 +19,7 @@ struct CausticInterval {
 std::map<std::string,double> profileTotals;
 std::map<uintptr_t,FrameCosts::Frame::Bottle> instanceTotals;
 void CompleteFrame(uint64_t,const FrameCosts::Frame& frame){
-    if(!full)return;
+    if(!full.load(std::memory_order_relaxed))return;
     ++measuredFrames;
     for(const auto& [id,bottle]:frame.bottles){
         profileTotals[bottle.profile]+=bottle.ms;
@@ -32,7 +32,7 @@ void ResetAttribution(){
     measuredFrames=0;profileTotals.clear();instanceTotals.clear();costs.onComplete=CompleteFrame;
 }
 void ReportAttribution(){
-    if(!full||!measuredFrames)return;
+    if(!full.load(std::memory_order_relaxed)||!measuredFrames)return;
     const double frames=double(measuredFrames);
     std::vector<std::pair<double,std::string>> profiles;
     for(const auto& [name,ms]:profileTotals)profiles.emplace_back(ms/frames,name);
@@ -61,11 +61,58 @@ struct Framework {
 } framework;
 
 
-bool registered=false, compactRequested=false;
-bool pageDrawn=false,keyDown=false;
+std::atomic<bool> registered{false},compactRequested{false};
+std::atomic<bool> pageDrawn{false},requestedFull{false},requestedCompact{false},pendingModeSync{false},pendingReset{false};
+bool keyDown=false;
 unsigned trackedBottles=0;
+struct DisplaySnapshot {
+    FrameSummary summary{};
+    bool reliable=false;
+    double cpuMax=0,gpuMax=0;
+    std::array<double,4> cpuSum{};
+    std::array<double,gpuStages> gpuSum{};
+    nuka::SimulationTimings sums{},peaks{};
+    unsigned trackedBottles=0,updates=0,bubbles=0;
+    std::uint64_t restingHits=0,restingBuilds=0;
+};
+std::mutex displayMutex;
+DisplaySnapshot displaySnapshot;
+void PublishDisplaySnapshot(){
+    DisplaySnapshot next{};
+    next.summary=ReadFrameSummary();
+    next.reliable=costs.Reliable();
+    next.cpuMax=costs.cpuMax;
+    next.gpuMax=costs.gpuMax;
+    next.cpuSum=costs.cpuSum;
+    next.gpuSum=costs.gpuSum;
+    next.sums=sums;
+    next.peaks=peaks;
+    next.trackedBottles=trackedBottles;
+    next.updates=updates;
+    next.bubbles=bubbles;
+    next.restingHits=restingHits;
+    next.restingBuilds=restingBuilds;
+    std::lock_guard lock(displayMutex);
+    displaySnapshot=next;
+}
+DisplaySnapshot ReadDisplaySnapshot(){
+    std::lock_guard lock(displayMutex);
+    return displaySnapshot;
+}
+void RequestVisibility(bool detailed,bool brief){
+    requestedFull.store(detailed,std::memory_order_relaxed);
+    requestedCompact.store(!detailed&&brief,std::memory_order_relaxed);
+    pendingModeSync.store(true,std::memory_order_release);
+}
 struct Shortcut { int key=VK_F8; bool ctrl=true,shift=false,alt=false; } shortcut;
-const auto settingsPath=std::filesystem::absolute("Data/SKSE/Plugins/DBLPerformance.ini");
+const std::filesystem::path& SettingsPath(){
+    static const std::filesystem::path path=[]{
+        std::error_code ec;
+        auto resolved=std::filesystem::absolute(L"Data/SKSE/Plugins/DBLPerformance.ini",ec);
+        return ec?std::filesystem::path(L"Data/SKSE/Plugins/DBLPerformance.ini"):resolved;
+    }();
+    return path;
+}
 
 bool listening=false;
 std::array<bool,256> heldKeys{};
@@ -84,9 +131,14 @@ std::string ShortcutLabel(){
     return std::format("Compact overlay shortcut: {}{}{}{}",shortcut.ctrl?"Ctrl+":"",
         shortcut.shift?"Shift+":"",shortcut.alt?"Alt+":"",*utf8?std::string(utf8):std::format("Key {}",shortcut.key));
 }
+bool SaveMaxActiveBottles(unsigned value){
+    const auto& path=SettingsPath();
+    return WritePrivateProfileStringW(L"Performance",L"MaxActiveBottles",std::to_wstring(value).c_str(),path.c_str())!=0;
+}
 void LoadShortcut(){
-    auto read=[](const wchar_t* key,int fallback){
-        return int(GetPrivateProfileIntW(L"CompactOverlay",key,fallback,settingsPath.c_str()));
+    const auto& path=SettingsPath();
+    auto read=[&](const wchar_t* key,int fallback){
+        return int(GetPrivateProfileIntW(L"CompactOverlay",key,fallback,path.c_str()));
     };
     int legacy=VK_F1+std::clamp(read(L"FunctionKey",8),1,12)-1;
     int key=read(L"VirtualKey",legacy);
@@ -96,8 +148,9 @@ void LoadShortcut(){
     shortcut.alt=read(L"Alt",0)!=0;
 }
 bool SaveShortcut(){
-    auto write=[](const wchar_t* key,int value){
-        return WritePrivateProfileStringW(L"CompactOverlay",key,std::to_wstring(value).c_str(),settingsPath.c_str())!=0;
+    const auto& path=SettingsPath();
+    auto write=[&](const wchar_t* key,int value){
+        return WritePrivateProfileStringW(L"CompactOverlay",key,std::to_wstring(value).c_str(),path.c_str())!=0;
     };
     return write(L"VirtualKey",shortcut.key)&&write(L"Ctrl",shortcut.ctrl)&&
         write(L"Shift",shortcut.shift)&&write(L"Alt",shortcut.alt);
@@ -120,32 +173,57 @@ void RenderHud(){
     bool down=Pressed(shortcut.key);
     bool focused=Focused();
     if(focused&&!listening&&down&&!keyDown&&Pressed(VK_CONTROL)==shortcut.ctrl&&
-       Pressed(VK_SHIFT)==shortcut.shift&&Pressed(VK_MENU)==shortcut.alt)
-        compactRequested=!compactRequested;
+       Pressed(VK_SHIFT)==shortcut.shift&&Pressed(VK_MENU)==shortcut.alt){
+        const bool next=!compactRequested.load(std::memory_order_relaxed);
+        compactRequested.store(next,std::memory_order_relaxed);
+        if(!pageDrawn.load(std::memory_order_relaxed))RequestVisibility(false,next);
+    }
     keyDown=down;
-    if(!compactRequested||(!focused&&!drawUnfocused))return;
+    if(!compactRequested.load(std::memory_order_relaxed)||(!focused&&!drawUnfocused))return;
     auto draw=framework.foreground();
     if(!draw)return;
-    auto sample=ReadFrameSummary();
-    auto gpu=costs.Reliable()?std::format("{:.3f} ms",sample.gpuAverage):std::string("sampling...");
-    auto label=std::format("DBL   CPU {:.3f} ms   GPU {}   Bottles {}",sample.cpuAverage,gpu,trackedBottles);
+    const auto snap=ReadDisplaySnapshot();
+    auto gpu=snap.reliable?std::format("{:.3f} ms",snap.summary.gpuAverage):std::string("sampling...");
+    auto label=std::format("DBL   CPU {:.3f} ms   GPU {}   Bottles {}",snap.summary.cpuAverage,gpu,snap.trackedBottles);
     framework.addText(draw,{17,17},0xff000000,label.c_str(),nullptr);
     framework.addText(draw,{16,16},0xffffffff,label.c_str(),nullptr);
 }
 void RenderPage(){
-    pageDrawn=true;
+    pageDrawn.store(true,std::memory_order_relaxed);
     const bool focused=Focused();
     if(!focused){listening=false;if constexpr(!drawUnfocused)return;}
     if constexpr(drawUnfocused){
         static bool reported[2]{};
         if(!reported[focused]){reported[focused]=true;spdlog::info("[DBL-VR-panel] Performance page drawn; game window {}",focused?"in focus":"in the background");}
     }
-    auto sampleLabel=std::format("Maximum liquid trace samples: {}",traceSampleCap);
+    int currentCap=traceSampleCap.load(std::memory_order_relaxed);
+    auto sampleLabel=std::format("Maximum liquid trace samples: {}",currentCap);
     framework.text(sampleLabel.c_str(),nullptr);
-    if(framework.button("Decrease samples by 12",{0,0}))traceSampleCap=std::max(12,traceSampleCap-12);
-    if(framework.button("Increase samples by 12",{0,0}))traceSampleCap=std::min(192,traceSampleCap+12);
-    if(framework.button("Restore 48 samples",{0,0}))traceSampleCap=48;
-    framework.checkbox("Show compact overlay",&compactRequested);
+    if(framework.button("Decrease samples by 12",{0,0}))traceSampleCap.store(std::max(12,currentCap-12),std::memory_order_relaxed);
+    if(framework.button("Increase samples by 12",{0,0}))traceSampleCap.store(std::min(192,currentCap+12),std::memory_order_relaxed);
+    if(framework.button("Restore 48 samples",{0,0}))traceSampleCap.store(48,std::memory_order_relaxed);
+    unsigned currentMaxBottles=maxActiveBottles.load(std::memory_order_relaxed);
+    auto bottleCapLabel=currentMaxBottles
+        ? std::format("Max dynamic world bottles (nearest): {}",currentMaxBottles)
+        : std::string("Max dynamic world bottles (nearest): Unlimited");
+    framework.text(bottleCapLabel.c_str(),nullptr);
+    if(framework.button("Decrease bottle cap by 4",{0,0})){
+        const unsigned next=currentMaxBottles<=4?0u:(currentMaxBottles-4u);
+        maxActiveBottles.store(next,std::memory_order_relaxed);
+        SaveMaxActiveBottles(next);
+    }
+    if(framework.button("Increase bottle cap by 4",{0,0})){
+        const unsigned next=currentMaxBottles==0?8u:std::min(256u,currentMaxBottles+4u);
+        maxActiveBottles.store(next,std::memory_order_relaxed);
+        SaveMaxActiveBottles(next);
+    }
+    if(framework.button("Unlimited bottles",{0,0})){
+        maxActiveBottles.store(0u,std::memory_order_relaxed);
+        SaveMaxActiveBottles(0u);
+    }
+    bool compactFlag=compactRequested.load(std::memory_order_relaxed);
+    if(framework.checkbox("Show compact overlay",&compactFlag))
+        compactRequested.store(compactFlag,std::memory_order_relaxed);
     static bool saveFailed=false;
     if(!focused){}  // Key capture needs the game window in focus.
     else if(!listening){
@@ -170,21 +248,22 @@ void RenderPage(){
         }
     }
     if(saveFailed)framework.text("Could not save the shortcut. It applies for this session.",nullptr);
-    if(framework.button("Reset measurements",{0,0}))Reset();
+    if(framework.button("Reset measurements",{0,0}))pendingReset.store(true,std::memory_order_release);
     auto line=[](const std::string& s){framework.text(s.c_str(),nullptr);};
-    auto frame=ReadFrameSummary();
-    line(std::format("DBL CPU {:.3f} ms/frame average, {:.3f} ms peak",frame.cpuAverage,costs.cpuMax));
-    line(costs.Reliable()?std::format("GPU {:.3f} ms/sampled frame, {:.3f} ms peak",frame.gpuAverage,costs.gpuMax):
-                          std::string("GPU timing is warming up or has insufficient valid samples."));
-    line(std::format("{} tracked bottles, {} simulation updates, {} bubbles on last update",trackedBottles,updates,bubbles));
+    const auto snap=ReadDisplaySnapshot();
+    const auto& frame=snap.summary;
+    line(std::format("DBL CPU {:.3f} ms/frame average, {:.3f} ms peak",frame.cpuAverage,snap.cpuMax));
+    line(snap.reliable?std::format("GPU {:.3f} ms/sampled frame, {:.3f} ms peak",frame.gpuAverage,snap.gpuMax):
+                       std::string("GPU timing is warming up or has insufficient valid samples."));
+    line(std::format("{} tracked bottles, {} simulation updates, {} bubbles on last update",snap.trackedBottles,snap.updates,snap.bubbles));
     const char* cpuNames[]{"Hook matching","Bottle CPU","Late composition","Housekeeping"};
     constexpr const char* gpuNames[]{"Preparation and copies","Bottle draws","Late composition and copies","Caustic depth copy","Caustic receiver draw","Caustic tile preparation",
         "Shadow mask texture copy","Shell transmission draw","TMD reflection replay"};
     static_assert(std::size(gpuNames)==gpuStages);
-    for(unsigned i=0;i<4;++i)line(std::format("{}: {:.3f} ms/frame",cpuNames[i],costs.cpuFrames?costs.cpuSum[i]/costs.cpuFrames:0));
-    if(costs.Reliable())for(unsigned i=0;i<gpuStages;++i)line(std::format("GPU {}: {:.3f} ms/frame",gpuNames[i],costs.gpuSum[i]/costs.gpuFrames));
-    for(unsigned i=0;i<7;++i)line(std::format("{}: {:.3f} avg / {:.3f} peak ms/update",nuka::SimulationStageNames[i],updates?sums[i]/updates:0,peaks[i]));
-    line(std::format("Rest pose cache: {} hits, {} solves",restingHits,restingBuilds));
+    for(unsigned i=0;i<4;++i)line(std::format("{}: {:.3f} ms/frame",cpuNames[i],frame.cpuFrames?snap.cpuSum[i]/frame.cpuFrames:0));
+    if(snap.reliable)for(unsigned i=0;i<gpuStages;++i)line(std::format("GPU {}: {:.3f} ms/frame",gpuNames[i],frame.gpuFrames?snap.gpuSum[i]/frame.gpuFrames:0));
+    for(unsigned i=0;i<7;++i)line(std::format("{}: {:.3f} avg / {:.3f} peak ms/update",nuka::SimulationStageNames[i],snap.updates?snap.sums[i]/snap.updates:0,snap.peaks[i]));
+    line(std::format("Rest pose cache: {} hits, {} solves",snap.restingHits,snap.restingBuilds));
     line(std::format("GPU sample frames: {} complete, {} dropped",frame.gpuFrames,frame.droppedFrames));
 }
 void LogTimingSummary(){
@@ -222,7 +301,7 @@ void LogTimingSummary(){
         previousCaustic=current;
     }
     spdlog::info("[DBL-frame-cost] mode={} cpu_ms={:.3f} gpu_ms={:.3f} reliable={} prepare_ms={:.3f} draw_ms={:.3f} compose_ms={:.3f} caustic_depth_copy_ms={:.5f} caustic_receiver_ms={:.5f} caustic_tile_ms={:.5f} caustic_depth_copies={} caustic_receiver_draws={} sampled_frames={} dropped={} tracked={}",
-        full?"detailed":"compact",avg.cpuAverage,avg.gpuAverage,costs.Reliable(),
+        full.load(std::memory_order_relaxed)?"detailed":"compact",avg.cpuAverage,avg.gpuAverage,costs.Reliable(),
         costs.gpuSum[0]/divisor,costs.gpuSum[1]/divisor,costs.gpuSum[2]/divisor,
         costs.gpuSum[3]/divisor,costs.gpuSum[4]/divisor,costs.gpuSum[5]/divisor,
         costs.gpuCalls[3],costs.gpuCalls[4],avg.gpuFrames,avg.droppedFrames,trackedBottles);
@@ -236,19 +315,27 @@ void LogTimingSummary(){
             costs.gpuCalls[shell],costs.gpuSum[shell]/divisor,
             costs.gpuCalls[replay],costs.gpuSum[replay]/divisor);
     }
+    if(auto logger=spdlog::default_logger())logger->flush();
 }
 void Visibility(bool detailed,bool brief){
-    if(full==detailed&&compact==brief)return;
+    const bool nextCompact=!detailed&&brief;
+    if(full.load(std::memory_order_relaxed)==detailed&&compact.load(std::memory_order_relaxed)==nextCompact)return;
     if(Enabled())LogTimingSummary();
     if(!detailed)listening=false;
-    SetMode(detailed,brief);
+    SetMode(detailed,nextCompact);
+    PublishDisplaySnapshot();
 }
 void FrameworkEvent(int event){
-    if(event==3)pageDrawn=false; // BeforeRender
-    // The HUD may miss a draw when another window takes focus. Keep timing
-    // tied to the requested mode, including frames without framework events.
-    if(event==4)Visibility(pageDrawn,compactRequested&&!pageDrawn);
-    if(event==2&&full)Visibility(false,compactRequested);
+    if(event==3)pageDrawn.store(false,std::memory_order_relaxed); // BeforeRender
+    // Stage visibility changes for the render thread; never touch D3D11 queries
+    // or attribution containers from UI/WndProc event callbacks.
+    if(event==4){
+        const bool drawn=pageDrawn.load(std::memory_order_relaxed);
+        const bool brief=compactRequested.load(std::memory_order_relaxed)&&!drawn;
+        RequestVisibility(drawn,brief);
+    }
+    if(event==2&&(full.load(std::memory_order_relaxed)||requestedFull.load(std::memory_order_relaxed)))
+        RequestVisibility(false,compactRequested.load(std::memory_order_relaxed));
 }
 template<class T> bool Bind(HMODULE module,T& target,const char* name){
     target=reinterpret_cast<T>(GetProcAddress(module,name));
@@ -267,11 +354,25 @@ void EnableLogTiming(double windowSeconds){
     spdlog::info("[DBL-VR-timing] Log-only timing: detailed summary every {:.0f} s; overlay disabled",windowSeconds);
 }
 #endif
+
+void LoadUserSettings(){
+    const auto& path=SettingsPath();
+    const int cap=int(GetPrivateProfileIntW(L"Performance",L"MaxActiveBottles",0,path.c_str()));
+    maxActiveBottles.store(unsigned(std::clamp(cap,0,256)),std::memory_order_relaxed);
+    wchar_t wideMode[64]{};
+    GetPrivateProfileStringW(L"Compatibility",L"Mode",L"",wideMode,UINT(std::size(wideMode)),path.c_str());
+    if(!wideMode[0]){
+        GetPrivateProfileStringW(L"Compatibility",L"CompatibilityMode",L"auto",wideMode,UINT(std::size(wideMode)),path.c_str());
+    }
+    char utf8[64]{};
+    WideCharToMultiByte(CP_UTF8,0,wideMode,-1,utf8,int(sizeof(utf8)),nullptr,nullptr);
+    requestedCompatibilityMode=utf8[0]?std::string(utf8):std::string("auto");
+}
 void RegisterFramework(){
 #ifdef DBL_VR_TIMING
     if(logWindowSeconds>0)return; // The overlay would switch the timing mode.
 #endif
-    if(registered)return;
+    if(registered.load(std::memory_order_acquire))return;
     auto module=GetModuleHandleW(L"SKSEMenuFramework.dll");
     if(!module)return;
     float (*version)(){};
@@ -288,7 +389,7 @@ void RegisterFramework(){
     framework.events(FrameworkEvent,0.f);
     framework.hud(RenderHud);
     framework.section("Dynamic Bottle Liquids SE/Performance",RenderPage);
-    registered=true;
+    registered.store(true,std::memory_order_release);
 }
 void Present(unsigned instances){
 #ifdef DBL_VR_TIMING
@@ -309,15 +410,24 @@ void Present(unsigned instances){
         return;
     }
 #endif
-    if(!registered)return;
-    if(!Enabled())return;
+    if(!registered.load(std::memory_order_acquire))return;
     trackedBottles=instances;
+    if(pendingModeSync.exchange(false,std::memory_order_acq_rel)){
+        Visibility(requestedFull.load(std::memory_order_relaxed),
+                   requestedCompact.load(std::memory_order_relaxed));
+    }
+    if(pendingReset.exchange(false,std::memory_order_acq_rel)){
+        Reset();
+        PublishDisplaySnapshot();
+    }
+    if(!Enabled())return;
     CloseQueryFrame();
     Poll();
     static const double milliseconds=[](){LARGE_INTEGER f;QueryPerformanceFrequency(&f);return 1000./f.QuadPart;}();
     for(unsigned i=0;i<4;++i){costs.CPU(i,cpuClock.ticks[i]*milliseconds);cpuClock.ticks[i]=0;}
-    if(receiverTiming.sampled)++receiverTiming.frames;
+    if(receiverTiming.sampled.load(std::memory_order_relaxed))++receiverTiming.frames;
     costs.Seal();
-    receiverTiming.sampled=costs.Selected();
+    receiverTiming.sampled.store(costs.Selected(),std::memory_order_relaxed);
+    PublishDisplaySnapshot();
     if(costs.cpuFrames%300==0)LogTimingSummary();
 }

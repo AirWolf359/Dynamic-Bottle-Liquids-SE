@@ -192,7 +192,7 @@ template<int Variant> struct VRDrawHooks {
     // through the context's current table, which would re-enter the renderer (VR test 6).
     static void STDMETHODCALLTYPE DrawIndexedInstanced(ID3D11DeviceContext* c,UINT n,UINT i,UINT s,INT b,UINT si){
         vrDiagnostics.Observe(c,M::kDrawIndexedInstanced,n,i,_ReturnAddress());
-        if constexpr(Variant!=1)if(vrStereo&&!instancedCall){
+        if constexpr(Variant!=1)if(vrStereo&&!instancedCall&&EnterVRDraw(c)){
             if(active&&profile){DrawBottleInstanced(c,n,i,s,b,si,drawIndexedInstanced);return;}
             // TMD's reflection mesh and shielded glass shells (DrawTmdInstanced).
             if(DrawTmdInstanced(c,n,i,s,b,si,drawIndexedInstanced))return;
@@ -200,8 +200,8 @@ template<int Variant> struct VRDrawHooks {
             CaptureVRFittingDraw(c,n);
             // A surface lit by a bottle's shadowing point light draws with the
             // projected mask at t14, as SE's DrawBottle does for receivers.
-            if(projectionReceiverPass&&!tmdReflectionBody){
-                BottleReceiverMaskBinding receiverMask(c,projectionReceiverPass);
+            if(const auto* receiver=LiveReceiverPass(c,n)){
+                BottleReceiverMaskBinding receiverMask(c,receiver);
                 drawIndexedInstanced(c,n,i,s,b,si);
                 return;
             }
