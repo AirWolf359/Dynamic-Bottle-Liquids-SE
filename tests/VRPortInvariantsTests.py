@@ -107,6 +107,21 @@ class ReceiverLight(unittest.TestCase):
         self.assertIn("lighting.y=readMask?1.f:0.f", prepare)
 
 
+class InventoryPreview(unittest.TestCase):
+    def test_preview_uses_the_vr_model_list(self):
+        """CommonLib's SE layout read past VR's list and crashed (2026-12-09)."""
+        check = body(read("Plugin.cpp"), "bool IsInventoryPreview(")
+        vr = check[check.index("#ifdef DBL_SKYRIM_VR"):check.index("#else")]
+        self.assertIn("vrinventory::IsModel(", vr)
+        self.assertNotIn("loadedModels", vr)
+
+    def test_vr_preview_changes_only_motion(self):
+        """The VR preview is a world draw, so the flat preview path stays off."""
+        plugin = read("Plugin.cpp")
+        self.assertRegex(plugin, r"#ifdef DBL_SKYRIM_VR\n(\s*//[^\n]*\n)*\s*const bool vrPreviewModel=[^\n]*\n\s*const bool inventoryPreview=false;")
+        self.assertRegex(plugin, r"#ifdef DBL_SKYRIM_VR\n\s*bool previewMotion=vrPreviewModel;")
+
+
 class StereoShaders(unittest.TestCase):
     def test_lights_are_read_for_the_current_eye(self):
         lines = [line for line in read("Bottle.hlsl").splitlines() if re.search(r"\bLightPositions\[(?!7\])", line)]
