@@ -35,6 +35,7 @@
 #include "ProjectionLightChecks.h"
 #include "LightReach.h"
 #include "VRAtlasLights.h"
+#include "VRInventoryModels.h"
 #include "SoftParticleReplay.h"
 #include "RefractionViewport.h"
 #include "CompatibilityPolicy.h"
@@ -1006,11 +1007,13 @@ bool CaptureSubmittedFitting(ID3D11DeviceContext* ctx,UINT indices){
 thread_local bool inInventory3DRender=false;
 bool IsInventoryPreview(const RE::BSGeometry* geometry){
 #ifdef DBL_SKYRIM_VR
-    // CommonLib places VR's Inventory3DManager model list at the SE offset,
-    // which is wrong for VR. Inventory bottles take the normal VR path.
-    (void)geometry;
+    // CommonLib reads VR's model list with the SE layout; see VRInventoryModels.h.
+    const auto* inventory=reinterpret_cast<const std::uint8_t*>(RE::Inventory3DManager::GetSingleton());
+    for(const auto* node=static_cast<const RE::NiAVObject*>(geometry);node;node=node->parent){
+        if(vrinventory::IsModel(inventory,node))return true;
+    }
     return false;
-#endif
+#else
     const auto* inventory=RE::Inventory3DManager::GetSingleton();
     if(!inventory)return false;
     for(const auto* node=static_cast<const RE::NiAVObject*>(geometry);node;node=node->parent){
@@ -1019,6 +1022,7 @@ bool IsInventoryPreview(const RE::BSGeometry* geometry){
         }
     }
     return false;
+#endif
 }
 
 using InventoryRenderFn=std::uint32_t(*)(RE::Inventory3DManager*);
@@ -1931,8 +1935,16 @@ bool render(ID3D11DeviceContext* ctx,UINT count,UINT start,INT base,NativeGlassO
         immediateTargets=supportedTargets(ctx,&lodDesc,primaryView.GetAddressOf(),true,&hdrWorldLayout);
     }
     auto* ui=RE::UI::GetSingleton();
+#ifdef DBL_SKYRIM_VR
+    // VR has no separate inventory render: the preview model is drawn in the
+    // world pass with the rest of the scene and keeps world refraction and
+    // glass. Only its motion follows the menu, which pauses the game.
+    const bool vrPreviewModel=ui&&ui->IsItemMenuOpen()&&IsInventoryPreview(g);
+    const bool inventoryPreview=false;
+#else
     const bool inventoryPreview=inInventory3DRender||
         (!originalInventoryRender&&ui&&ui->IsItemMenuOpen()&&IsInventoryPreview(g));
+#endif
     const bool mainScene=!inventoryPreview&&IsMainSceneTarget(primaryView.Get());
     const bool beforeUpscaling=preUpscaleHookInstalled&&mainScene&&!profile->nativeGlassPrototype;
     const bool allowHdr16=mainScene&&!profile->nativeGlassPrototype&&
@@ -1973,7 +1985,11 @@ bool render(ID3D11DeviceContext* ctx,UINT count,UINT start,INT base,NativeGlassO
         if(!nativeLiquid)return false;
     }
     double time=now(); Vec pos{t.translate.x,t.translate.y,t.translate.z};
+#ifdef DBL_SKYRIM_VR
+    bool previewMotion=vrPreviewModel;
+#else
     bool previewMotion=inventoryPreview;
+#endif
     const bool simulationPaused=ui&&ui->GameIsPaused()&&!previewMotion;
     bool worldDistance=false;
     float detailWeight=1,effectWeight=1,lodDistance=0;std::array<float,20> effectWeights;effectWeights.fill(1);
