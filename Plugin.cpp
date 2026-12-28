@@ -1617,13 +1617,15 @@ void UseShaderBridgeReceiver(){
             version,transmission,point,status);
         return;
     }
-    if(!BridgePackMayBeIn(status)){
-        SKSE::log::warn("[DBL-receiver] Shader Bridge {} left DBL's receiver pack out (status {}); see ShaderBridge.log",version,status);
-        return;
-    }
+    // Other frameworks have no Open Shaders shadow atlas, and Shader Bridge
+    // leaves the pack out there because its point is missing. Say nothing then.
     const auto atlas=ShaderCompatibility::ProbeOpenAtlas(L"Data/Shaders");
     if(!atlas){
-        SKSE::log::info("[DBL-receiver] Shader Bridge {} has DBL's receiver pack, but Open Shaders' point-light shadow atlas was not found",version);
+        SKSE::log::info("[DBL-receiver] Shader Bridge {}: not Open Shaders (no point-light shadow atlas), DBL's receiver pack unused",version);
+        return;
+    }
+    if(!BridgePackMayBeIn(status)){
+        SKSE::log::warn("[DBL-receiver] Shader Bridge {} left DBL's receiver pack out (status {}); see ShaderBridge.log",version,status);
         return;
     }
     openReceiverAtlasSlot=atlas;
