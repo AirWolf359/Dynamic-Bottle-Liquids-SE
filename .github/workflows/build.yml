@@ -69,14 +69,24 @@ jobs:
           Get-ChildItem $shaders | Where-Object { '${{ matrix.vr }}' -eq 'ON' -or $_.BaseName -notlike '*VR' } |
             Copy-Item -Destination package/SKSE/Plugins/DynamicBottleLiquidsSE/
           if ('${{ matrix.vr }}' -eq 'ON') {
-            # Skyrim VR: the optional Shader Bridge pack for Open Shaders' receiver.
-            New-Item -ItemType Directory -Force package/Shaders/ShaderBridge/Packs, package/Shaders/ShaderBridge/Points | Out-Null
-            Copy-Item ShaderBridge/Packs/DBLOpenReceiver.json, OpenShaders225DBL.hlsli -Destination package/Shaders/ShaderBridge/Packs/
-            Copy-Item ShaderBridge/Points/DBLOpenReceiver.json -Destination package/Shaders/ShaderBridge/Points/
+            # Skyrim VR: the Shader Bridge pack for Open Shaders' receiver is a
+            # separate download, so Shader Bridge users on other frameworks
+            # never get a shader recompile for a pack that does nothing there.
+            New-Item -ItemType Directory -Force bridge/Shaders/ShaderBridge/Packs, bridge/Shaders/ShaderBridge/Points | Out-Null
+            Copy-Item ShaderBridge/Packs/DBLOpenReceiver.json, OpenShaders225DBL.hlsli -Destination bridge/Shaders/ShaderBridge/Packs/
+            Copy-Item ShaderBridge/Points/DBLOpenReceiver.json -Destination bridge/Shaders/ShaderBridge/Points/
+            Copy-Item ShaderBridge/README.txt -Destination bridge/
           }
 
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: package/
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v7
+        if: matrix.vr == 'ON'
+        with:
+          name: DynamicBottleLiquidsSE-VR-ShaderBridgePack
+          path: bridge/
           retention-days: 14
