@@ -140,6 +140,13 @@ class ShaderBridgePack(unittest.TestCase):
         for resource in self.pack["resources"]:
             self.assertIn(f'GetRegister(vrReceiverPack,"{resource["name"]}",ShaderBridge::kLighting)', self.plugin)
 
+    def test_other_frameworks_are_left_alone(self):
+        """With Community Shaders Expanded, Shader Bridge has no place for the
+        pack; DBL must not ask about it or log about it there."""
+        code = body(self.plugin, "void UseShaderBridgeReceiver(")
+        self.assertLess(code.index("ShadersUseOpenPointShadowAtlas("), code.index("GetRegister("))
+        self.assertLess(code.index("ShadersUseOpenPointShadowAtlas("), code.index("SKSE::log::"))
+
     def test_registers_prefer_the_overlay_slots(self):
         """t100 and t101 are free in Open Shaders' VR Lighting shader."""
         preferred = [resource["preferred"] for resource in self.pack["resources"]]

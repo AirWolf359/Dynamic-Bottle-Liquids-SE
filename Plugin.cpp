@@ -1604,6 +1604,9 @@ constexpr const char* vrReceiverPack="DBLOpenReceiver";
 void UseShaderBridgeReceiver(){
     HMODULE dll=::GetModuleHandleW(L"ShaderBridge.dll");
     if(!dll)return;
+    // Shader Bridge also runs with other frameworks, where DBL's pack has no
+    // place to go. Say nothing there.
+    if(!dbl::ShadersUseOpenPointShadowAtlas(L"Data/Shaders"))return;
     using GetFn=const ShaderBridge::Interface*(*)(std::uint32_t);
     auto get=reinterpret_cast<GetFn>(::GetProcAddress(dll,"ShaderBridge_GetInterface"));
     const ShaderBridge::Interface* bridge=get?get(1):nullptr;
@@ -1617,15 +1620,13 @@ void UseShaderBridgeReceiver(){
             version,transmission,point,status);
         return;
     }
-    // Other frameworks have no Open Shaders shadow atlas, and Shader Bridge
-    // leaves the pack out there because its point is missing. Say nothing then.
-    const auto atlas=ShaderCompatibility::ProbeOpenAtlas(L"Data/Shaders");
-    if(!atlas){
-        SKSE::log::info("[DBL-receiver] Shader Bridge {}: not Open Shaders (no point-light shadow atlas), DBL's receiver pack unused",version);
-        return;
-    }
     if(!BridgePackMayBeIn(status)){
         SKSE::log::warn("[DBL-receiver] Shader Bridge {} left DBL's receiver pack out (status {}); see ShaderBridge.log",version,status);
+        return;
+    }
+    const auto atlas=ShaderCompatibility::ProbeOpenAtlas(L"Data/Shaders");
+    if(!atlas){
+        SKSE::log::info("[DBL-receiver] Shader Bridge {} has DBL's receiver pack, but Open Shaders' point-light shadow atlas was not found",version);
         return;
     }
     openReceiverAtlasSlot=atlas;
