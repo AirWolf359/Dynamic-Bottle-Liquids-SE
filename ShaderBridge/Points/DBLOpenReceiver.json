@@ -1,0 +1,18 @@
+{
+ "bridge_points": 1,
+ "version": "DBL 1",
+ "points": [
+  {
+   "name": "DBL.Lighting.PS.PointLightShadow",
+   "file": "Lighting",
+   "where": "after",
+   "count": 1,
+   "anchors": [
+    {
+     "line": "lightShadow\\s*\\*=\\s*shadowComponent\\s*;"
+    }
+   ],
+   "note": "DBL: after Open Shaders' Light Limit Fix point-light shadow"
+  }
+ ]
+}

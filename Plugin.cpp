@@ -36,6 +36,7 @@
 #include "LightReach.h"
 #include "VRAtlasLights.h"
 #include "VRInventoryModels.h"
+#include "ShaderBridgeAPI.h"
 #include "SoftParticleReplay.h"
 #include "RefractionViewport.h"
 #include "CompatibilityPolicy.h"
@@ -1589,6 +1590,59 @@ void PrepareProjectionReceiver(ID3D11DeviceContext* ctx,const RE::BSRenderPass& 
 }
 
 std::optional<UINT> openReceiverAtlasSlot;
+#ifdef DBL_SKYRIM_VR
+OpenReceiverSlots vrOpenReceiverSlots=VROverlayReceiverSlots;
+// Set when Shader Bridge adds DBL's receiver instead of the overlay.
+const ShaderBridge::Interface* vrReceiverBridge{};
+int vrReceiverBridgeStatus=-1;
+constexpr const char* vrReceiverPack="DBLOpenReceiver";
+
+// Shader Bridge adds DBL's receiver to Open Shaders' Lighting shader while it
+// compiles (Data/Shaders/ShaderBridge/Packs/DBLOpenReceiver.json), so the
+// patched code is never on disk: ask Shader Bridge for the pack's registers
+// and find Open Shaders' shadow atlas in the unpatched shader.
+void UseShaderBridgeReceiver(){
+    HMODULE dll=::GetModuleHandleW(L"ShaderBridge.dll");
+    if(!dll)return;
+    using GetFn=const ShaderBridge::Interface*(*)(std::uint32_t);
+    auto get=reinterpret_cast<GetFn>(::GetProcAddress(dll,"ShaderBridge_GetInterface"));
+    const ShaderBridge::Interface* bridge=get?get(1):nullptr;
+    if(!bridge){SKSE::log::info("[DBL-receiver] Shader Bridge is loaded but gave no interface");return;}
+    const char* version=bridge->GetBridgeVersion?bridge->GetBridgeVersion():"?";
+    const int transmission=bridge->GetRegister(vrReceiverPack,"Transmission",ShaderBridge::kLighting);
+    const int point=bridge->GetRegister(vrReceiverPack,"Point",ShaderBridge::kLighting);
+    const int status=bridge->GetStatus(vrReceiverPack,ShaderBridge::kLighting);
+    if(!BridgeReceiverSlotsValid(transmission,point)){
+        SKSE::log::info("[DBL-receiver] Shader Bridge {}: no registers for DBL's receiver pack (t{} t{}, status {}); is the pack installed?",
+            version,transmission,point,status);
+        return;
+    }
+    if(!BridgePackMayBeIn(status)){
+        SKSE::log::warn("[DBL-receiver] Shader Bridge {} left DBL's receiver pack out (status {}); see ShaderBridge.log",version,status);
+        return;
+    }
+    const auto atlas=ShaderCompatibility::ProbeOpenAtlas(L"Data/Shaders");
+    if(!atlas){
+        SKSE::log::info("[DBL-receiver] Shader Bridge {} has DBL's receiver pack, but Open Shaders' point-light shadow atlas was not found",version);
+        return;
+    }
+    openReceiverAtlasSlot=atlas;
+    vrOpenReceiverSlots={unsigned(transmission),unsigned(point)};
+    vrReceiverBridge=bridge;vrReceiverBridgeStatus=status;
+    SKSE::log::info("[DBL-receiver] Open point-light receiver through Shader Bridge {}: t{} and t{} (pack status {}); native atlas at t{}",
+        version,transmission,point,status,*atlas);
+}
+// Shader Bridge knows whether the pack went in only once a Lighting shader
+// compiles. Log a change, so a pack it later leaves out shows in DBL's log.
+void PollShaderBridgeReceiver(){
+    if(!vrReceiverBridge)return;
+    const int status=vrReceiverBridge->GetStatus(vrReceiverPack,ShaderBridge::kLighting);
+    if(status==vrReceiverBridgeStatus)return;
+    vrReceiverBridgeStatus=status;
+    if(BridgePackMayBeIn(status))SKSE::log::info("[DBL-receiver] Shader Bridge: DBL's receiver pack status {}",status);
+    else SKSE::log::warn("[DBL-receiver] Shader Bridge left DBL's receiver pack out (status {}); see ShaderBridge.log",status);
+}
+#endif
 
 bool OpenShadowAtlasBound(ID3D11DeviceContext* context){
     if(!openReceiverAtlasSlot)return false;
@@ -1667,10 +1721,12 @@ struct BottleReceiverMaskBinding {
                 // Skyrim VR: Lighting shaders without the overlay don't declare
                 // these slots, so a view there is left over from another shader.
                 // Put it back after the draw instead of skipping the shadow.
-                ctx->PSGetShaderResources(VROpenReceiverSlot,1,&openPrevious[0]);
-                ctx->PSGetShaderResources(VROpenReceiverSlot+1,1,&openPrevious[1]);
-                ID3D11ShaderResourceView* views[]{modified,bottleProjection.OpenReceiverLightView()};
-                context->PSSetShaderResources(VROpenReceiverSlot,2,views);
+                ctx->PSGetShaderResources(vrOpenReceiverSlots.transmission,1,&openPrevious[0]);
+                ctx->PSGetShaderResources(vrOpenReceiverSlots.point,1,&openPrevious[1]);
+                ID3D11ShaderResourceView* transmission=modified;
+                ID3D11ShaderResourceView* receiverLight=bottleProjection.OpenReceiverLightView();
+                context->PSSetShaderResources(vrOpenReceiverSlots.transmission,1,&transmission);
+                context->PSSetShaderResources(vrOpenReceiverSlots.point,1,&receiverLight);
 #else
                 ID3D11ShaderResourceView* reserved[2]{};
                 ctx->PSGetShaderResources(115,2,reserved);
@@ -1707,7 +1763,8 @@ struct BottleReceiverMaskBinding {
         if(openBound){
 #ifdef DBL_SKYRIM_VR
             ID3D11ShaderResourceView* restore[2]{openPrevious[0].Get(),openPrevious[1].Get()};
-            context->PSSetShaderResources(VROpenReceiverSlot,2,restore);
+            context->PSSetShaderResources(vrOpenReceiverSlots.transmission,1,&restore[0]);
+            context->PSSetShaderResources(vrOpenReceiverSlots.point,1,&restore[1]);
 #else
             ID3D11ShaderResourceView* clear[2]{};
             context->PSSetShaderResources(115,2,clear);
@@ -2975,6 +3032,9 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* s,UINT interval,UINT flags) {
         return oldPresent(s,interval,flags);
     }
     renderThreadId.store(::GetCurrentThreadId(),std::memory_order_relaxed);
+#ifdef DBL_SKYRIM_VR
+    if(frame%300==0)PollShaderBridgeReceiver();
+#endif
     DrainSceneReset();
     ClearAllPassTags();
     if(vrDiagnostics.enabled)vrDiagnostics.Present(true);
@@ -3268,6 +3328,9 @@ void install() {
         openReceiverAtlasSlot=ShaderCompatibility::ProbeOpenReceiver(L"Data/Shaders");
         if(openReceiverAtlasSlot)
             SKSE::log::info("[DBL-receiver] Verified Open point-light shader; native atlas at t{}",*openReceiverAtlasSlot);
+#ifdef DBL_SKYRIM_VR
+        else UseShaderBridgeReceiver();
+#endif
     }
     if(!vrStereo&&anyFramework){
         const std::filesystem::path shaders=L"Data/Shaders";

@@ -49,4 +49,7 @@ struct ClusteredLighting {
 
 std::optional<ClusteredLighting> ProbeClusteredLighting(const std::filesystem::path& shaders);
 std::optional<unsigned> ProbeOpenReceiver(const std::filesystem::path& shaders);
+// Open Shaders' point-light shadow atlas slot in the unpatched Lighting shader,
+// for the receiver Shader Bridge adds while the shaders compile.
+std::optional<unsigned> ProbeOpenAtlas(const std::filesystem::path& shaders);
 }

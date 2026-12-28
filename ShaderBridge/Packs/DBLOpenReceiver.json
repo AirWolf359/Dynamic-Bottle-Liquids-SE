@@ -1,0 +1,35 @@
+{
+ "id": "DBLOpenReceiver",
+ "version": "1",
+ "skip_if_source_has": [
+  "DBLOpenPointTransmission"
+ ],
+ "resources": [
+  {
+   "name": "Transmission",
+   "kind": "srv",
+   "stage": "ps",
+   "preferred": 100,
+   "macro": "DBL_OPEN_TRANSMISSION_REG"
+  },
+  {
+   "name": "Point",
+   "kind": "srv",
+   "stage": "ps",
+   "preferred": 101,
+   "macro": "DBL_OPEN_POINT_REG"
+  }
+ ],
+ "inserts": [
+  {
+   "point": "Lighting.PS.Global",
+   "file": "OpenShaders225DBL.hlsli"
+  },
+  {
+   "point": "DBL.Lighting.PS.PointLightShadow",
+   "lines": [
+    "\t\t\t\tlightShadow *= DBLOpenPointTransmission(light.positionWS[eyeIndex].xyz + (worldPositionWS - input.WorldPosition.xyz), light.radius, int2(input.Position.xy));"
+   ]
+  }
+ ]
+}

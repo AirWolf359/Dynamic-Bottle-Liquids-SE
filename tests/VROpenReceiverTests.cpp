@@ -44,6 +44,18 @@ void checkGate()
     static_assert(!VRReceiverMaskUsable(false, false, true), "Community Shaders Expanded without the engine mask");
     static_assert(!VRReceiverMaskUsable(false, true, false), "Community Shaders Expanded with an unreadable light list");
     static_assert(!VRReceiverMaskUsable(false, false, false));
+
+    // Shader Bridge's answers for DBL's receiver pack.
+    static_assert(BridgeReceiverSlotsValid(100, 101));
+    static_assert(BridgeReceiverSlotsValid(46, 90), "Shader Bridge may move the pack off t100 and t101");
+    static_assert(!BridgeReceiverSlotsValid(-1, 101), "No register for the transmission");
+    static_assert(!BridgeReceiverSlotsValid(100, -1), "No register for the receiver light");
+    static_assert(!BridgeReceiverSlotsValid(14, 101), "A game texture slot");
+    static_assert(!BridgeReceiverSlotsValid(100, 100), "One slot for both");
+    static_assert(!BridgeReceiverSlotsValid(100, 128));
+    static_assert(BridgePackMayBeIn(0), "Unknown while the shader cache is used");
+    static_assert(BridgePackMayBeIn(1), "Injected");
+    static_assert(!BridgePackMayBeIn(2) && !BridgePackMayBeIn(3) && !BridgePackMayBeIn(4), "Left out, skipped or not in the file");
 }
 
 std::string overlaySource()
@@ -56,9 +68,11 @@ std::string overlaySource()
 }
 
 const D3D_SHADER_MACRO vrDefines[] = {{"VR", "1"}, {nullptr, nullptr}};
+// Shader Bridge defines the pack's register macros in front of the shader.
+const D3D_SHADER_MACRO bridgeDefines[] = {{"VR", "1"}, {"DBL_OPEN_TRANSMISSION_REG", "t46"}, {"DBL_OPEN_POINT_REG", "t90"}, {nullptr, nullptr}};
 
 // The registers the overlay's two resources compile to, with or without VR.
-std::array<UINT, 2> overlaySlots(bool vr)
+std::array<UINT, 2> overlaySlots(bool vr, bool bridge = false)
 {
     const std::string shader = overlaySource() + R"(
 float4 ps(float4 position : SV_Position) : SV_Target {
@@ -66,7 +80,7 @@ float4 ps(float4 position : SV_Position) : SV_Target {
 }
 )";
     ComPtr<ID3DBlob> code, errors;
-    check(D3DCompile(shader.data(), shader.size(), "OpenReceiverSlots", vr ? vrDefines : nullptr, nullptr, "ps", "ps_5_0", 0, 0,
+    check(D3DCompile(shader.data(), shader.size(), "OpenReceiverSlots", bridge ? bridgeDefines : vr ? vrDefines : nullptr, nullptr, "ps", "ps_5_0", 0, 0,
               &code, &errors),
         "Overlay slot shader");
     ComPtr<ID3D11ShaderReflection> reflection;
@@ -84,6 +98,8 @@ void checkSlots()
     require(vr[0] != 115 && vr[0] != 116 && vr[1] != 115 && vr[1] != 116, "VR overlay overlaps Open Shaders 2.26 Physical Sky or View Medium");
     const auto flat = overlaySlots(false);
     require(flat[0] == 115 && flat[1] == 116, "SE/AE overlay slots changed");
+    const auto bridge = overlaySlots(true, true);
+    require(bridge[0] == 46 && bridge[1] == 90, "The Shader Bridge pack ignores the registers Shader Bridge gave it");
 }
 
 // VR's double-wide target: the left eye is x 0-3 and the right eye x 4-7.

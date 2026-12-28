@@ -68,6 +68,12 @@ jobs:
           $shaders = if ('${{ matrix.vr }}' -eq 'ON') { 'build/shaders/*VR.cso' } else { 'build/shaders/*.cso' }
           Get-ChildItem $shaders | Where-Object { '${{ matrix.vr }}' -eq 'ON' -or $_.BaseName -notlike '*VR' } |
             Copy-Item -Destination package/SKSE/Plugins/DynamicBottleLiquidsSE/
+          if ('${{ matrix.vr }}' -eq 'ON') {
+            # Skyrim VR: the optional Shader Bridge pack for Open Shaders' receiver.
+            New-Item -ItemType Directory -Force package/Shaders/ShaderBridge/Packs, package/Shaders/ShaderBridge/Points | Out-Null
+            Copy-Item ShaderBridge/Packs/DBLOpenReceiver.json, OpenShaders225DBL.hlsli -Destination package/Shaders/ShaderBridge/Packs/
+            Copy-Item ShaderBridge/Points/DBLOpenReceiver.json -Destination package/Shaders/ShaderBridge/Points/
+          }
 
       - uses: actions/upload-artifact@v7
         with:
