@@ -571,4 +571,25 @@ std::optional<unsigned> ProbeOpenReceiver(const std::filesystem::path& shaders)
         return {};
     return Binding(shader, "LightLimitFix::ShadowAtlasTex", D3D_SIT_TEXTURE, D3D_SRV_DIMENSION_TEXTURE2D);
 }
+
+std::optional<unsigned> ProbeOpenAtlas(const std::filesystem::path& shaders)
+{
+#ifdef DBL_SKYRIM_VR
+    auto reflection = Probe(shaders, R"(
+#define VR 1
+#define PSHADER 1
+#define LIGHT_LIMIT_FIX 1
+#include "Lighting.hlsl"
+)");
+#else
+    auto reflection = Probe(shaders, R"(
+#define PSHADER 1
+#define LIGHT_LIMIT_FIX 1
+#include "Lighting.hlsl"
+)");
+#endif
+    if (!reflection)
+        return {};
+    return Binding(*reflection.Get(), "LightLimitFix::ShadowAtlasTex", D3D_SIT_TEXTURE, D3D_SRV_DIMENSION_TEXTURE2D);
+}
 }

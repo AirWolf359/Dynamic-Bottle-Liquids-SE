@@ -1,4 +1,9 @@
-#if defined(VR)
+#if defined(DBL_OPEN_TRANSMISSION_REG) && defined(DBL_OPEN_POINT_REG)
+// Added by Shader Bridge's DBLOpenReceiver pack, which picks free registers
+// (t100 and t101 when free). DBL asks Shader Bridge which ones it gave.
+Texture2D<float4> DBLOpenTransmission : register(DBL_OPEN_TRANSMISSION_REG);
+StructuredBuffer<float4> DBLOpenPoint : register(DBL_OPEN_POINT_REG);
+#elif defined(VR)
 // Skyrim VR: Open Shaders 2.26 declares t115 and t116 for Physical Sky and
 // View Medium. No Open Shaders 2.26 Lighting shader declares t100 or t101.
 Texture2D<float4> DBLOpenTransmission : register(t100);

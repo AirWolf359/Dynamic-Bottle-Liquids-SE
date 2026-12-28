@@ -3,6 +3,7 @@
 These rules live in Plugin.cpp and the draw hooks, which need the game to run.
 Each one was broken by upstream code that merged without a conflict.
 """
+import json
 import re
 import unittest
 from pathlib import Path
@@ -120,6 +121,74 @@ class InventoryPreview(unittest.TestCase):
         plugin = read("Plugin.cpp")
         self.assertRegex(plugin, r"#ifdef DBL_SKYRIM_VR\n(\s*//[^\n]*\n)*\s*const bool vrPreviewModel=[^\n]*\n\s*const bool inventoryPreview=false;")
         self.assertRegex(plugin, r"#ifdef DBL_SKYRIM_VR\n\s*bool previewMotion=vrPreviewModel;")
+
+
+class ShaderBridgePack(unittest.TestCase):
+    """DBL's receiver pack for Shader Bridge must agree with what DBL asks for."""
+
+    @classmethod
+    def setUpClass(cls):
+        bridge = ROOT / "ShaderBridge"
+        cls.pack = json.loads(read("ShaderBridge/Packs/DBLOpenReceiver.json"))
+        cls.points = json.loads(read("ShaderBridge/Points/DBLOpenReceiver.json"))
+        cls.plugin = read("Plugin.cpp")
+        cls.overlay = read("OpenShaders225DBL.hlsli")
+        cls.bridge = bridge
+
+    def test_dbl_asks_for_the_pack_and_its_resources(self):
+        self.assertIn(f'vrReceiverPack="{self.pack["id"]}"', self.plugin)
+        for resource in self.pack["resources"]:
+            self.assertIn(f'GetRegister(vrReceiverPack,"{resource["name"]}",ShaderBridge::kLighting)', self.plugin)
+
+    def test_other_frameworks_are_left_alone(self):
+        """With Community Shaders Expanded, Shader Bridge has no place for the
+        pack; DBL must not ask about it or log about it there."""
+        code = body(self.plugin, "void UseShaderBridgeReceiver(")
+        self.assertLess(code.index("ShadersUseOpenPointShadowAtlas("), code.index("GetRegister("))
+        self.assertLess(code.index("ShadersUseOpenPointShadowAtlas("), code.index("SKSE::log::"))
+
+    def test_registers_prefer_the_overlay_slots(self):
+        """t100 and t101 are free in Open Shaders' VR Lighting shader."""
+        preferred = [resource["preferred"] for resource in self.pack["resources"]]
+        gate = read("VRReceiverGate.h")
+        slot = int(re.search(r"VROpenReceiverSlot = (\d+);", gate)[1])
+        self.assertEqual(preferred, [slot, slot + 1])
+
+    def test_shader_code_uses_the_pack_macros(self):
+        for resource in self.pack["resources"]:
+            self.assertIn(f'register({resource["macro"]})', self.overlay)
+
+    def test_inserts_have_their_points_and_files(self):
+        own = {point["name"] for point in self.points["points"]}
+        for insert in self.pack["inserts"]:
+            if insert["point"].startswith("DBL."):
+                self.assertIn(insert["point"], own)
+            if "file" in insert:
+                self.assertEqual(insert["file"], "OpenShaders225DBL.hlsli", "the package copies only this file next to the pack")
+
+    def test_point_finds_the_open_shaders_receiver_once(self):
+        """Shader Bridge matches a line pattern against whole lines."""
+        point = self.points["points"][0]
+        pattern = re.compile(r"^\s*(?:" + point["anchors"][0]["line"] + r")\s*$")
+        lighting = [
+            "\t\t\t[branch] if (light.lightFlags & LightLimitFix::LightFlags::Shadow)",
+            "\t\t\t{",
+            "\t\t\t\tshadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, shadowCoverage);",
+            "\t\t\t\tlightShadow *= shadowComponent;",
+            "\t\t\t}",
+            "\t\t\tlightShadow *= shadowColor[ShadowLightMaskSelect[lightIndex]];",
+        ]
+        self.assertEqual([i for i, line in enumerate(lighting) if pattern.match(line)], [3])
+        self.assertEqual(point["count"], 1)
+        self.assertEqual(point["where"], "after")
+
+    def test_receiver_line_needs_no_newer_open_shaders_names(self):
+        """worldPositionOffset is missing before Open Shaders 2.26; worldPositionWS
+        minus the interpolated position is the same offset in every version."""
+        line = next(i for i in self.pack["inserts"] if i["point"] == "DBL.Lighting.PS.PointLightShadow")
+        text = "".join(line.get("lines", [])) + line.get("text", "")
+        self.assertIn("DBLOpenPointTransmission(light.positionWS[eyeIndex].xyz + (worldPositionWS - input.WorldPosition.xyz)", text)
+        self.assertNotIn("worldPositionOffset", text)
 
 
 class StereoShaders(unittest.TestCase):

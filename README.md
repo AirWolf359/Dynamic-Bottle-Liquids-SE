@@ -72,6 +72,8 @@ python package_open_shaders_225.py path/to/Lighting.hlsl DBL-Open-Shaders-Receiv
 
 Give the generated mod priority over Open Shaders. Regenerate the overlay after changes to the source shader, and disable the overlay when switching shader frameworks. DBL validates the winning shader’s bindings before using its receiver.
 
+In Skyrim VR, [Shader Bridge](https://www.nexusmods.com/skyrimspecialedition/mods/204692) can add the receiver instead, with no overlay to generate. The optional Shader Bridge pack, a separate download built from `ShaderBridge/`, has Shader Bridge add the receiver to Open Shaders' `Lighting.hlsl` while the shaders compile. DBL asks Shader Bridge which registers the pack got and binds there. If the overlay is also installed, DBL uses the overlay and Shader Bridge skips the pack. The pack is separate because Shader Bridge recompiles the Lighting shaders whenever its packs change, even under a framework where DBL's pack does nothing. The pack was tested in VR with Shader Bridge 0.3.1 and Open Shaders 2.19.0 and 2.29.0. If an Open Shaders update changes the point-light shadow code, Shader Bridge leaves the pack out and says why in `ShaderBridge.log`, and DBL logs that the receiver is unavailable.
+
 ## Build and test
 
 Use 64-bit MSVC with C++23, CMake 3.25 or newer, vcpkg, and 64-bit Python on Windows. Run these commands from the source directory.

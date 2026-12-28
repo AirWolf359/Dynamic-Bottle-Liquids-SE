@@ -2,6 +2,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <string>
 #include <stdexcept>
 #include <string_view>
 
@@ -226,6 +228,28 @@ float4 main(float4 p : SV_Position) : SV_Target {
 
     const auto receiver = ShaderCompatibility::ProbeOpenReceiver(dir.path);
     require(receiver.has_value() && *receiver == 43, "Failed to verify Open Shaders 2.25 receiver overlay");
+    const auto atlas = ShaderCompatibility::ProbeOpenAtlas(dir.path);
+    require(atlas.has_value() && *atlas == 43, "Failed to find Open Shaders' shadow atlas");
+
+    // Without the overlay (Shader Bridge adds DBL's code while the shaders
+    // compile), the receiver is not verified but the atlas is still found.
+    std::filesystem::remove(dir.path / "DBL/OpenShaders225DBL.hlsli");
+    {
+        std::ifstream in(dir.path / "Lighting.hlsl");
+        std::string lighting((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        const auto erase = [&](const std::string& text) {
+            const auto at = lighting.find(text);
+            require(at != std::string::npos, "Fixture changed");
+            lighting.erase(at, text.size());
+        };
+        erase("#include \"DBL/OpenShaders225DBL.hlsli\"\n");
+        erase("DBLOpenPointTransmission(0, 1, int2(p.xy)) + ");
+        writeFile(dir.path / "Lighting.hlsl", lighting);
+    }
+    require(!ShaderCompatibility::ProbeOpenReceiver(dir.path), "Verified a receiver without the overlay");
+    const auto unpatchedAtlas = ShaderCompatibility::ProbeOpenAtlas(dir.path);
+    require(unpatchedAtlas.has_value() && *unpatchedAtlas == 43, "Failed to find the shadow atlas without the overlay");
 
     // Break a struct offset and confirm safe fallback (nullopt).
     writeFile(dir.path / "Lighting.hlsl", R"(

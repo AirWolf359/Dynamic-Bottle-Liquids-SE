@@ -7,6 +7,29 @@
 // 2.26 uses the SE/AE slots, t115 and t116, for Physical Sky and View Medium.
 constexpr unsigned VROpenReceiverSlot = 100;
 
+// The slots DBL binds for the Open Shaders receiver: the overlay's fixed ones,
+// or the ones Shader Bridge gave DBL's DBLOpenReceiver pack.
+struct OpenReceiverSlots
+{
+    unsigned transmission{}, point{};
+};
+constexpr OpenReceiverSlots VROverlayReceiverSlots{ VROpenReceiverSlot, VROpenReceiverSlot + 1 };
+
+// Shader Bridge answers -1 for a resource without a register. t0 to t15 are
+// the game's own textures, which Shader Bridge never hands out.
+constexpr bool BridgeReceiverSlotsValid(int transmission, int point)
+{
+    return transmission >= 16 && transmission < 128 && point >= 16 && point < 128 && transmission != point;
+}
+
+// Shader Bridge's PackStatus: 0 unknown (the shader cache was used, so nothing
+// was compiled yet this start), 1 injected, 2 left out, 3 skipped (the source
+// already had it), 4 not in that file. DBL binds the pack's slots for 0 and 1.
+constexpr bool BridgePackMayBeIn(int status)
+{
+    return status == 0 || status == 1;
+}
+
 // Whether a receiver draw can take DBL's see-through bottle shadow.
 // Open Shaders (with DBL's receiver overlay) reads the shadow from the
 // overlay's slots, and DBL sends the receiver light itself, so the draw needs
