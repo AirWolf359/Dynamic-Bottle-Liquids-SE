@@ -26,7 +26,13 @@ target_compile_definitions(DynamicBottleLiquidsSE PRIVATE
     DBL_VERSION_MINOR=${PROJECT_VERSION_MINOR}
     DBL_VERSION_PATCH=${PROJECT_VERSION_PATCH})
 if(DBL_SKYRIM_VR)
-target_compile_definitions(DynamicBottleLiquidsSE PRIVATE DBL_SKYRIM_VR)
+# VR fork: the upstream release plus this VR build number.
+set(DBL_VERSION_BUILD 3)
+set(DBL_VERSION_STRING "${PROJECT_VERSION}.${DBL_VERSION_BUILD}")
+target_compile_definitions(DynamicBottleLiquidsSE PRIVATE DBL_SKYRIM_VR DBL_VERSION_BUILD=${DBL_VERSION_BUILD})
+enable_language(RC)
+configure_file(Version.rc.in "${PROJECT_BINARY_DIR}/Version.rc" @ONLY)
+target_sources(DynamicBottleLiquidsSE PRIVATE "${PROJECT_BINARY_DIR}/Version.rc")
 option(DBL_VR_DIAGNOSTICS "Log Skyrim VR draw-interception diagnostics" OFF)
 if(DBL_VR_DIAGNOSTICS)
 target_compile_definitions(DynamicBottleLiquidsSE PRIVATE DBL_VR_DIAGNOSTICS)

@@ -58,6 +58,11 @@ add_test(NAME OpenShadersOverlayTests
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/OpenShadersOverlayTests.py")
 add_test(NAME VRPortInvariantsTests
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/VRPortInvariantsTests.py")
+if(DBL_SKYRIM_VR)
+    add_test(NAME VRVersionInfoTests
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/VRVersionInfoTests.py"
+            "$<TARGET_FILE:DynamicBottleLiquidsSE>" "${DBL_VERSION_STRING}")
+endif()
 set(shader_output "${PROJECT_BINARY_DIR}/shaders")
 add_test(NAME CompileProductionShaders
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/compile_shaders.py" --output "${shader_output}")
