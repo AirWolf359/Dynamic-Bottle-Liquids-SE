@@ -15,7 +15,7 @@ When you need it
 ----------------
 
 Install it only if you use all of these:
-- Dynamic Bottle Liquids SE VR
+- Dynamic Bottle Liquids SE VR 1.3.1.2 or later
 - Open Shaders (tested with 2.19.0 and 2.29.0)
 - Shader Bridge (tested with 0.3.1)
 
@@ -46,5 +46,5 @@ left out, for example after an Open Shaders update changed its lighting code.
 Update this pack when DBL's release notes say it changed.
 
 
-Source: https://github.com/AirWolf359/Dynamic-Bottle-Liquids-SE, released
+Source: https://github.com/AirWolf359/Dynamic-Bottle-Liquids-SE (tag v1.3.1.2), released
 under GPL-3.0.
